@@ -9,7 +9,7 @@ This example provides:
 - `sequencer` process for frequency sweeps.
 - `hdf_writer` process for logging telemetry/streams.
 - schema-driven measurement metadata and notes via
-  `examples/dummy_frequency_trace_sequencer_3ch/measurement.yaml`.
+  `examples/dummy_labels_demo/measurement.yaml`.
 - `stream_analysis` process for DAG outputs with file-backed workspace persistence.
 
 ## Run
@@ -17,28 +17,28 @@ This example provides:
 From repo root:
 
 ```bash
-python -m experiment_control.cli.run_stack examples/dummy_frequency_trace_sequencer_3ch/stack.yaml
+python -m experiment_control.cli.run_stack examples/dummy_labels_demo/stack.yaml
 ```
 
 Or use the helper script:
 
 ```bash
-python examples/dummy_frequency_trace_sequencer_3ch/run_dummy_frequency_trace_3ch_stack.py
+python examples/dummy_labels_demo/run_dummy_frequency_trace_3ch_stack.py
 ```
 
 By default, the helper uses stack-configured TUI startup (`tui.enabled: true`).
 Use `--no-tui` to disable terminal UI startup:
 
 ```bash
-python examples/dummy_frequency_trace_sequencer_3ch/run_dummy_frequency_trace_3ch_stack.py --no-tui
+python examples/dummy_labels_demo/run_dummy_frequency_trace_3ch_stack.py --no-tui
 ```
 
 The sequencer process is configured with `autoload_path` and loads
 `sequence_frequency_sweep.yaml` during process startup.
 `stream_analysis` autoloads DAG workspaces from:
-`examples/dummy_frequency_trace_sequencer_3ch/stream_workspaces.yaml`.
+`examples/dummy_labels_demo/stream_workspaces.yaml`.
 `hdf_writer` loads measurement schema from:
-`examples/dummy_frequency_trace_sequencer_3ch/measurement.yaml`.
+`examples/dummy_labels_demo/measurement.yaml`.
 `stack.yaml` sets `startup.start_processes: true`, so `sequencer`,
 `stream_analysis`, and `hdf_writer` are started automatically in configured order.
 `hdf_writer` starts in idle mode (no file open) when schema is configured; run
@@ -50,7 +50,7 @@ begin writing.
 Start the stack first, then run:
 
 ```bash
-python examples/dummy_frequency_trace_sequencer_3ch/run_dummy_frequency_trace_3ch_fastapi.py
+python examples/dummy_labels_demo/run_dummy_frequency_trace_3ch_fastapi.py
 ```
 
 In the UI, add a `Stream trace` or `Stream waterfall` panel and switch channel
@@ -60,7 +60,7 @@ derived scalar outputs from `stream_analysis`.
 ## Measurement schema + notes
 
 - Schema file:
-  `examples/dummy_frequency_trace_sequencer_3ch/measurement.yaml`
+  `examples/dummy_labels_demo/measurement.yaml`
 - Supported field types:
   - `string`
   - `number`
@@ -83,7 +83,7 @@ derived scalar outputs from `stream_analysis`.
 
 Load and run:
 
-`examples/dummy_frequency_trace_sequencer_3ch/sequence_frequency_sweep.yaml`
+`examples/dummy_labels_demo/sequence_frequency_sweep.yaml`
 
 Defaults:
 

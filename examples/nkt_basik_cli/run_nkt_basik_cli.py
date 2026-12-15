@@ -15,7 +15,7 @@ def _shutdown_manager() -> None:
     sock.setsockopt(zmq.RCVTIMEO, 1000)
     sock.connect("tcp://127.0.0.1:6000")
     try:
-        sock.send(json_dumps({"type": "manager.shutdown"}))
+        sock.send(json_dumps({"type": "manager.control.shutdown"}))
         sock.recv()
     except Exception:
         pass

@@ -5,7 +5,7 @@ process:
   class_name: SequencerProcess
 init_kwargs:
   rpc_timeout_ms: 2000
-  autoload_path: examples/dummy_frequency_trace_sequencer/sequence_frequency_sweep.yaml
+  autoload_path: sequence_frequency_sweep.yaml
 restart_policy: NEVER
 heartbeat_timeout_s: 3.0
 shutdown_timeout_s: 3.0

@@ -8,7 +8,7 @@ init_kwargs:
   max_payload_points: 200000
   max_events_per_cycle: 12
   rcvhwm: 20000
-  workspace_store_path: C:/Users/ogras/Documents/GitHub/experiment-control/examples/dummy_labels_demo/stream_workspaces.yaml
+  workspace_store_path: examples/dummy_labels_demo/stream_workspaces.yaml
 restart_policy: NEVER
 heartbeat_timeout_s: 3.0
 shutdown_timeout_s: 3.0

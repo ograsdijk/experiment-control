@@ -23,7 +23,7 @@ def _shutdown_manager(manager_rpc: str) -> None:
     sock.setsockopt(zmq.RCVTIMEO, 1000)
     sock.connect(manager_rpc)
     try:
-        sock.send(json_dumps({"type": "manager.shutdown"}))
+        sock.send(json_dumps({"type": "manager.control.shutdown"}))
         sock.recv()
     except BaseException:
         pass
@@ -62,7 +62,7 @@ def _wait_for_sequencer_rpc_ready(sock: zmq.Socket, timeout_s: float = 20.0) -> 
         probe = _rpc(
             sock,
             {
-                "type": "process.rpc",
+                "type": "manager.processes.rpc",
                 "process_id": "sequencer",
                 "request": {"type": "sequencer.status", "params": {}},
             },
@@ -80,7 +80,7 @@ def _autoload_sequence(sock: zmq.Socket, sequence_path: Path) -> None:
     load_resp = _rpc(
         sock,
         {
-            "type": "process.rpc",
+            "type": "manager.processes.rpc",
             "process_id": "sequencer",
             "request": {"type": "sequencer.load", "params": {"path": str(sequence_path)}},
         },
@@ -98,7 +98,7 @@ def _start_processes(
     for process_id in process_ids:
         deadline = time.monotonic() + max(0.1, timeout_s)
         while True:
-            resp = _rpc(sock, {"type": "process.start", "process_id": process_id})
+            resp = _rpc(sock, {"type": "manager.processes.start", "process_id": process_id})
             if resp.get("ok", False):
                 print(f"[dummy-frequency-trace-3ch] started process: {process_id}")
                 break
@@ -123,7 +123,14 @@ if __name__ == "__main__":
     time.sleep(0.2)
 
     manager_proc = subprocess.Popen(
-        [sys.executable, "-m", "experiment_control.cli.run_stack", str(stack_path)],
+        [
+            sys.executable,
+            "-m",
+            "experiment_control.cli.run_stack",
+            str(stack_path),
+            # Pass options such as --no-tui through to run_stack.
+            *sys.argv[1:],
+        ],
         cwd=repo_root,
     )
 

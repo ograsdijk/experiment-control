@@ -84,7 +84,7 @@ def _probe_manager_ready(
     request_id = f"federation-dummy-{time.monotonic_ns()}"
     try:
         sock.send(
-            json_dumps({"type": "manager.identity", "request_id": request_id})
+            json_dumps({"type": "manager.info.identity", "request_id": request_id})
         )
         raw = sock.recv()
         resp = safe_json_loads(raw)
@@ -165,7 +165,7 @@ def _shutdown_manager(manager_rpc: str) -> None:
     sock.setsockopt(zmq.SNDTIMEO, 1000)
     sock.connect(manager_rpc)
     try:
-        sock.send(json_dumps({"type": "manager.shutdown"}))
+        sock.send(json_dumps({"type": "manager.control.shutdown"}))
         sock.recv()
     except Exception:
         pass
