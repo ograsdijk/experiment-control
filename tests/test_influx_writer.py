@@ -9,7 +9,7 @@ from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -541,6 +541,73 @@ class InfluxWriterRetryAfterTests(unittest.TestCase):
         self.assertEqual(proc._http_queue.qsize(), 0)  # noqa: SLF001
         with proc._queue_lock:  # noqa: SLF001
             self.assertEqual([point.line for point in proc._queue], ["a", "b"])  # noqa: SLF001
+
+    def _flush_with_write_error(self, proc: InfluxWriterProcess, exc: BaseException) -> bool:
+        def write(**kwargs: object) -> None:
+            del kwargs
+            raise exc
+
+        proc._write_batch_http = write  # type: ignore[method-assign]  # noqa: SLF001
+        proc._set_phase = lambda *args, **kwargs: None  # type: ignore[method-assign]  # noqa: SLF001
+        return proc._flush_destination_points(  # noqa: SLF001
+            destination_name="default",
+            points=[QueuedPoint(destination="default", line="a")],
+        )
+
+    def test_connection_errors_and_timeouts_back_off_the_destination(self) -> None:
+        cases: list[BaseException] = [
+            URLError(ConnectionRefusedError(10061, "refused")),
+            URLError(TimeoutError("timed out")),
+            TimeoutError("timed out"),
+            ConnectionResetError(10054, "reset"),
+        ]
+        for exc in cases:
+            with self.subTest(exc=type(exc).__name__):
+                proc = _make_proc()
+                proc._counters_lock = threading.Lock()  # noqa: SLF001
+                proc._write_errors = 0  # noqa: SLF001
+                proc._last_error = None  # noqa: SLF001
+
+                self.assertFalse(self._flush_with_write_error(proc, exc))
+
+                state = proc._destination_retry["default"]  # noqa: SLF001
+                self.assertEqual(state.consecutive_failures, 1)
+                self.assertIsNone(state.last_status)
+                self.assertEqual(state.last_retry_after_s, 1.0)
+                self.assertGreater(proc._destination_backoff_remaining_s("default"), 0.0)  # noqa: SLF001
+                self.assertEqual(proc._write_errors, 1)  # noqa: SLF001
+
+    def test_repeated_connection_errors_double_the_delay_up_to_60_s(self) -> None:
+        proc = _make_proc()
+        delays = []
+        for _ in range(8):
+            proc._record_destination_connection_error("default")  # noqa: SLF001
+            delays.append(proc._destination_retry["default"].last_retry_after_s)  # noqa: SLF001
+        self.assertEqual(delays, [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0])
+
+    def test_success_after_connection_errors_clears_backoff(self) -> None:
+        proc = _make_proc()
+        proc._record_destination_connection_error("default")  # noqa: SLF001
+        proc._record_destination_success("default")  # noqa: SLF001
+        self.assertEqual(proc._destination_backoff_remaining_s("default"), 0.0)  # noqa: SLF001
+        self.assertNotIn("default", proc._destination_retry)  # noqa: SLF001
+
+    def test_batches_queued_during_connection_backoff_are_kept_not_sent(self) -> None:
+        proc = _make_proc()
+        proc._record_destination_connection_error("default")  # noqa: SLF001
+        sent: list[str] = []
+
+        def flush_destination(*, destination_name: str, points: list[QueuedPoint]) -> bool:
+            del points
+            sent.append(destination_name)
+            return True
+
+        proc._flush_destination_points = flush_destination  # type: ignore[method-assign]  # noqa: SLF001
+        failed = proc._flush_grouped_points(  # noqa: SLF001
+            by_destination={"default": [QueuedPoint(destination="default", line="a")]}
+        )
+        self.assertEqual(sent, [])
+        self.assertEqual([point.line for point in failed], ["a"])
 
     @staticmethod
     def _http_error(code: int, headers: dict[str, str]) -> HTTPError:
