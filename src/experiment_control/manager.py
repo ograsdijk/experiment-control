@@ -411,6 +411,9 @@ class Manager(
         self._federation_config = federation_config or FederationConfig()
 
         self._process_hb_bind_base = process_hb_bind_base
+        # Driver PUB endpoint the telemetry SUB is connected to, per device
+        # (see `_connect_driver_pub`).
+        self._driver_pub_connected: dict[str, str] = {}
         self._process_hb_connected: set[str] = set()
         self._process_hb_port_offset = 0
         self._process_data_bind_base = process_data_bind_base
@@ -1512,6 +1515,54 @@ class Manager(
     # Registry + wiring
     # -----------------------------
 
+    def _connect_driver_pub(self, device_id: str, endpoint: str) -> None:
+        """Point the driver SUB at `device_id`'s PUB endpoint, once.
+
+        Drivers bind a random PUB port on every start. Without this, each
+        restart left the old endpoint connected (libzmq retries it forever),
+        and a port later reused by another driver would be connected twice
+        and deliver its telemetry twice. Main thread only (registry phase of
+        the poll loop): the SUB socket is not thread-safe.
+        """
+        connected: dict[str, str] | None = getattr(
+            self, "_driver_pub_connected", None
+        )
+        if connected is None:
+            connected = {}
+            self._driver_pub_connected = connected
+        previous = connected.get(device_id)
+        # The endpoint may still be connected for a driver that exited
+        # without registering again: its port now belongs to this driver.
+        stale_owners = [
+            other
+            for other, other_endpoint in connected.items()
+            if other != device_id and other_endpoint == endpoint
+        ]
+        for other in stale_owners:
+            del connected[other]
+        already_connected = previous == endpoint or bool(stale_owners)
+        connected[device_id] = endpoint
+        if (
+            previous is not None
+            and previous != endpoint
+            and previous not in connected.values()
+        ):
+            try:
+                self._sub.disconnect(previous)
+            except zmq.ZMQError as exc:
+                self._publish_manager_event(
+                    "manager.log",
+                    {
+                        "severity": "warning",
+                        "message": (
+                            f"driver sub disconnect failed for {device_id} "
+                            f"{previous}: {exc!r}"
+                        ),
+                    },
+                )
+        if not already_connected:
+            self._sub.connect(endpoint)
+
     def _handle_registry(self) -> None:
         msg = self._recv_json(self._registry_rep)
         try:
@@ -1576,7 +1627,7 @@ class Manager(
                 # stale beyond the grace (enforce_device_driver_heartbeat_timeout).
 
             # Connect SUB to driver PUB (one SUB can connect to many PUBs)
-            self._sub.connect(reg.pub_endpoint)
+            self._connect_driver_pub(reg.device_id, reg.pub_endpoint)
 
             # Acknowledge registration promptly (important for REP socket)
             self._send_json(self._registry_rep, {"ok": True})
