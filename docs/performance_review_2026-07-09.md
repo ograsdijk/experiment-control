@@ -343,6 +343,7 @@ End-to-end writer benchmarks used the real SHM layout and complete slot bookkeep
 
 ### F14 — Manager inline `type:"command"` route (latent)
 
+- **Status:** ✅ **FIXED** (2026-12-14): the manager's internal port now refuses `command` with `command_wrong_endpoint`, naming the router's RPC bind, and never calls the driver. Nothing sent commands there: every client (processes, FastAPI, TUI, StackClient, federation peers) uses the router port, and mirrored-device commands are still handed to their federation worker before this route. The stale-heartbeat cached-capabilities fallback that lived only in this route (so it never ran through the stack) was removed with it, to be added to the DeviceRouter separately. Tests: `tests/test_manager_internal_command_rejected.py`.
 - **Severity:** Low-Medium (latent — standard stack routes commands through the DeviceRouter, since process clients default to `tcp://127.0.0.1:6000`). **Confidence:** Confirmed.
 - **File:** `src/experiment_control/_manager/device_routing.py` — `_route_command` (L61–101) → `_call_device_rpc` blocking up to 1 500 ms on the main loop; `_manager/internal_rpc.py` `_LIFECYCLE_TYPES` (L27–34) excludes `"command"`.
 - **Impact:** any client that sends `type:"command"` to the Manager's internal RPC (6002) directly stalls the whole Manager per command. The interceptor RPC (≤500 ms each, chained) can stack on top.

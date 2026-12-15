@@ -5,7 +5,6 @@ import os
 import time
 from typing import Any, Callable
 
-import zmq
 
 from .interceptor_routes import (
     chain as interceptor_chain,
@@ -25,7 +24,6 @@ from .interceptor_routes import (
 from .interceptor_routes import (
     unregister as interceptor_unregister,
 )
-from ..utils.command_interceptors import apply_command_interceptor_chain
 from ..utils.responses import RpcResponse
 
 Json = dict[str, Any]
@@ -183,55 +181,6 @@ def command_interceptor_chain(
         device_id=device_id,
         action=action,
         match_route=match_route,
-    )
-
-
-def apply_command_interceptors(
-    manager: Any,
-    cmd: Json,
-    *,
-    request_id: str | None,
-    caller_process_id: str | None,
-    running_states: set[Any],
-) -> tuple[bool, Json | None, Json | None]:
-    device_id = str(cmd.get("device_id", ""))
-    action = str(cmd.get("action", ""))
-    chain = manager._command_interceptor_chain(device_id, action)
-
-    def _is_route_available(process_id: str) -> bool:
-        handle = manager._processes.get(process_id)
-        if handle is None:
-            return False
-        if handle.state not in running_states:
-            return False
-        return handle.rpc_endpoint is not None
-
-    def _call(process_id: str, request: Json) -> tuple[str, Json | None, str | None]:
-        try:
-            resp = manager._call_process_rpc(
-                process_id=process_id,
-                request=request,
-                timeout_ms=manager._interceptor_rpc_timeout_ms,
-            )
-            return "ok", resp, None
-        except zmq.Again:
-            return "timeout", None, None
-        except Exception as exc:
-            return "unavailable", None, str(exc)
-
-    return apply_command_interceptor_chain(
-        initial_command={
-            "device_id": device_id,
-            "action": action,
-            "params": cmd.get("params", {}),
-        },
-        chain=chain,
-        request_id=request_id,
-        caller_process_id=caller_process_id,
-        is_route_available=_is_route_available,
-        call_interceptor=_call,
-        publish_event=manager._publish_manager_event,
-        distinct_ok_false_message=True,
     )
 
 
@@ -862,7 +811,7 @@ class RouteHandlersMixin:
     (``_dispatch_lifecycle_task``, etc.).
 
     Pre-bound enum sets (``running_states`` / ``starting_state`` for
-    ``route_process_rpc`` / ``apply_command_interceptors``) live on
+    ``route_process_rpc``) live on
     ``Manager`` itself because they reference Manager-module-level
     ``ManagedProcessState`` imports.
     """

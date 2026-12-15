@@ -20,9 +20,6 @@
       "_coerce_auto_reconnect": [13],
       "device_spec_from_yaml": [13]
     },
-    "src/experiment_control/_manager/device_routing.py": {
-      "_route_command": [14]
-    },
     "src/experiment_control/_manager/driver_heartbeat_policy.py": {
       "enforce_device_driver_heartbeat_timeout": [13]
     },
