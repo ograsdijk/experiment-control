@@ -525,6 +525,44 @@ def route_command_interceptor_list(manager: Any, req: Json) -> Json:
     return {"ok": True, "result": {"routes": manager._command_interceptor_routes_snapshot()}}
 
 
+def route_router_state(manager: Any, req: Json) -> Json:
+    """What a (re)started DeviceRouter needs before it serves requests.
+
+    The router learns endpoints from events and interceptor routes from
+    registrations it forwards here; after a restart it has none of them, so it
+    loads them from this snapshot. A driver's endpoint is given only while its
+    process is RUNNING, as the router would otherwise send commands to a dead
+    socket instead of reporting ``driver_not_running``.
+    """
+    del req
+    devices: list[Json] = []
+    for device_id, handle in manager._devices.items():
+        state = str(handle.driver_process_state)
+        devices.append(
+            {
+                "device_id": device_id,
+                "state": state,
+                "rpc_endpoint": handle.rpc_endpoint if state == "RUNNING" else None,
+            }
+        )
+    processes = [
+        {
+            "process_id": process_id,
+            "state": str(handle.state),
+            "rpc_endpoint": handle.rpc_endpoint,
+        }
+        for process_id, handle in manager._processes.items()
+    ]
+    return {
+        "ok": True,
+        "result": {
+            "devices": devices,
+            "processes": processes,
+            "interceptor_routes": manager._command_interceptor_routes_snapshot(),
+        },
+    }
+
+
 def route_manager_request(manager: Any, rtype: Any, req: Json) -> Json | None:
     manager._ensure_route_registries()
     return manager._dispatch_registry_request(
@@ -864,6 +902,9 @@ class RouteHandlersMixin:
 
     def _route_command_interceptor_list(self, req: Json) -> Json:
         return route_command_interceptor_list(self, req)
+
+    def _route_router_state(self, req: Json) -> Json:
+        return route_router_state(self, req)
 
     # -- interceptor state helpers (call-site wrappers) ----------------
 

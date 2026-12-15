@@ -57,6 +57,7 @@ class RequestRoutingMixin(_MixinBase):
                 "manager.interceptors.register": self._route_command_interceptor_register,
                 "manager.interceptors.unregister": self._route_command_interceptor_unregister,
                 "manager.interceptors.list": self._route_command_interceptor_list,
+                "manager.router.state": self._route_router_state,
             },
         )
 
