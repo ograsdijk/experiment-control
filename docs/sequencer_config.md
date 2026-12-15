@@ -463,7 +463,17 @@ Behavior:
   `/context_table/columns/sequencer_run_id`). Each `/sequencer/yaml`
   snapshot is linked to its run by a `/sequencer/events` row with
   `event="yaml_snapshot"`, `yaml_snapshot_id=<snapshot_id>` and
-  `payload_json.run_id`.
+  `payload_json.run_id`. A file opened or rotated while a run is running or
+  paused (or waiting to stop, `STOP_REQUESTED`) never sees that run's
+  `start` event, so the writer asks `sequencer.status` and records an
+  `event="run_in_progress"` row (`source="hdf_writer"`, `payload_json` with
+  `run_id`, `state`, `active_sequence_id`, `loaded_source`,
+  `context_columns`, `vars` and `vars_override`) followed by the run's YAML
+  snapshot. Each file holds one run record per run id: a `start` event that
+  races the file open does not add a second snapshot. If the check cannot
+  tell (no reply, an error other than "no sequencer", or a full writer
+  queue), the file gets an `event="run_in_progress_check_failed"` row
+  instead; a stack without a running sequencer gets no row.
 - `context_fields` must be JSON-serializable scalars (float, int, bool, str).
 - Drivers attach `context_id` + `context_fields` to `chunk_ready`.
 - Sequencer applies bounded retry for transient `stream.context.set` failures

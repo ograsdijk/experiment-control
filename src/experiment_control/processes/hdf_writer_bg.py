@@ -113,6 +113,20 @@ class _CaptureSequencerYamlRequest(_BgRequest):
 
 
 @dataclass
+class _RecordRunInProgressRequest(_BgRequest):
+    """Fire-and-forget request, queued when a file is opened or rotated, to
+    record a sequencer run that is already running or paused. A file opened
+    mid-run never sees that run's ``start`` event, so the bg worker asks
+    ``sequencer.status`` and, for an active run, writes a ``run_in_progress``
+    event (run id, vars, vars_override) and the run's YAML snapshot.
+    ``measurement_id`` is the same staleness token as for YAML captures.
+    """
+
+    process_id: str = "sequencer"
+    measurement_id: str = ""
+
+
+@dataclass
 class _MeasurementNoteRequest(_BgRequest):
     author: str = ""
     kind: str = ""
