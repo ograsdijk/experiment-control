@@ -17,7 +17,7 @@ def _shutdown_manager(manager_rpc: str) -> None:
     sock.setsockopt(zmq.RCVTIMEO, 1000)
     sock.connect(manager_rpc)
     try:
-        sock.send(json_dumps({"type": "manager.shutdown"}))
+        sock.send(json_dumps({"type": "manager.control.shutdown"}))
         sock.recv()
     except BaseException:
         pass

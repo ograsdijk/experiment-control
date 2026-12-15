@@ -117,11 +117,11 @@ def stop_all_managed() -> None:
             pass
 
     # Stop managed processes (telemetry writer) and all drivers
-    rpc({"type": "process.stop", "process_id": "hdf_writer"})
+    rpc({"type": "manager.processes.stop", "process_id": "hdf_writer"})
     rpc({"type": "device.list_status"})
     rpc({"type": "device.driver.stop", "device_id": "dummy1"})
     rpc({"type": "device.driver.stop", "device_id": "dummy2"})
-    rpc({"type": "manager.shutdown"})
+    rpc({"type": "manager.control.shutdown"})
     sock.close(0)
 
 
