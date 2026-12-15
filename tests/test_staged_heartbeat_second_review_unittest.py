@@ -4,7 +4,6 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from experiment_control._manager.device_routing import _route_command
 from experiment_control._manager.models import Liveness
 from experiment_control._manager.process_supervision import (
     _auto_reconnect_rpc_timeout_ms,
@@ -76,108 +75,6 @@ class StagedHeartbeatSecondReviewTests(unittest.TestCase):
         self.assertEqual(topic, "manager.liveness")
         self.assertEqual(payload["heartbeat_pid"], 123)
         self.assertEqual(payload["heartbeat_hard_timeout_s"], 12.0)
-
-    def _capability_manager(self, handle: SimpleNamespace) -> SimpleNamespace:
-        return SimpleNamespace(
-            _devices={"dev": handle},
-            _federation_hub=SimpleNamespace(is_mirrored_device=lambda _did: False),
-            _heartbeat_timeout_s=3.0,
-            _normalize_command_source=lambda **kwargs: ("test", "test"),
-            _normalize_id=lambda value: None if value is None else str(value),
-            _device_heartbeat_age_s=lambda item, now: Manager._device_heartbeat_age_s(
-                item, now
-            ),
-            _driver_is_stopped=lambda _item: False,
-            _apply_command_interceptors=mock.Mock(
-                side_effect=lambda cmd, **kwargs: (True, cmd, None)
-            ),
-            _build_manager_command_payload=lambda **kwargs: dict(kwargs),
-            _publish_manager_event=mock.Mock(),
-            _call_device_rpc=mock.Mock(),
-        )
-
-    def test_capabilities_use_running_since_before_first_heartbeat(self) -> None:
-        cached = {"version": 1, "members": []}
-        handle = SimpleNamespace(
-            last_hb_recv_mono=None,
-            driver_running_since_mono=0.0,
-            driver_process_state="RUNNING",
-            capabilities=cached,
-            rpc_endpoint="tcp://127.0.0.1:12345",
-        )
-        manager = self._capability_manager(handle)
-
-        with mock.patch(
-            "experiment_control._manager.device_routing.time.monotonic",
-            return_value=10.0,
-        ):
-            resp = _route_command(
-                manager,
-                {"device_id": "dev", "action": "capabilities", "params": {}},
-            )
-
-        self.assertEqual(resp, {"status": "OK", "result": cached})
-        manager._call_device_rpc.assert_not_called()
-        manager._apply_command_interceptors.assert_called_once()
-        manager._publish_manager_event.assert_called_once()
-        self.assertEqual(
-            manager._publish_manager_event.call_args.args[0], "manager.command"
-        )
-
-    def test_cached_capabilities_still_obey_interceptor_rejection(self) -> None:
-        handle = SimpleNamespace(
-            last_hb_recv_mono=0.0,
-            driver_running_since_mono=0.0,
-            driver_process_state="RUNNING",
-            capabilities={"version": 1, "members": []},
-            rpc_endpoint="tcp://127.0.0.1:12345",
-        )
-        manager = self._capability_manager(handle)
-        manager._apply_command_interceptors = mock.Mock(
-            return_value=(False, None, "blocked by test")
-        )
-
-        with mock.patch(
-            "experiment_control._manager.device_routing.time.monotonic",
-            return_value=10.0,
-        ):
-            resp = _route_command(
-                manager,
-                {"device_id": "dev", "action": "capabilities", "params": {}},
-            )
-
-        self.assertFalse(resp["ok"])
-        manager._call_device_rpc.assert_not_called()
-        manager._apply_command_interceptors.assert_called_once()
-
-    def test_stale_capabilities_rewrite_cannot_rpc_same_blocked_driver(self) -> None:
-        handle = SimpleNamespace(
-            last_hb_recv_mono=0.0,
-            driver_running_since_mono=0.0,
-            driver_process_state="RUNNING",
-            capabilities={"version": 1, "members": []},
-            rpc_endpoint="tcp://127.0.0.1:12345",
-        )
-        manager = self._capability_manager(handle)
-        manager._apply_command_interceptors = mock.Mock(
-            return_value=(
-                True,
-                {"device_id": "dev", "action": "identity", "params": {}},
-                None,
-            )
-        )
-
-        with mock.patch(
-            "experiment_control._manager.device_routing.time.monotonic",
-            return_value=10.0,
-        ):
-            resp = _route_command(
-                manager,
-                {"device_id": "dev", "action": "capabilities", "params": {}},
-            )
-
-        self.assertFalse(resp["ok"])
-        manager._call_device_rpc.assert_not_called()
 
     def test_failed_driver_with_late_fresh_heartbeat_stays_offline(self) -> None:
         manager = object.__new__(Manager)

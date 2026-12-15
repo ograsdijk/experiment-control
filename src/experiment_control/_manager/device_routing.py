@@ -86,134 +86,29 @@ def _resolve_local_device(manager: Any, req: Json) -> tuple[str | None, Any, Jso
 
 
 def _route_command(manager: Any, req: Json) -> Json:
-    device_id = str(req["device_id"])
-    action = str(req["action"])
-    params = req.get("params", {})
-    request_id = req.get("request_id")
-    caller_process_id = req.get("caller_process_id")
-    source_kind, source_id = manager._normalize_command_source(
-        source_kind=req.get("source_kind"),
-        source_id=req.get("source_id"),
-        caller_process_id=caller_process_id,
-    )
-    if not isinstance(params, dict):
-        raise TypeError("params must be a dict")
-    _, handle, error_resp = _resolve_local_device(manager, req)
-    if error_resp is not None:
-        return error_resp
+    """Refuse device commands on the manager's internal RPC port (F14).
 
-    driver_unavailable = manager._driver_is_stopped(handle) or handle.rpc_endpoint is None
-    capabilities_unavailable = False
-    if action == "capabilities":
-        now_mono = time.monotonic()
-        age_fn = getattr(manager, "_device_heartbeat_age_s", None)
-        if callable(age_fn):
-            heartbeat_age_s = age_fn(handle, now_mono)
-        else:
-            heartbeat_recv = handle.last_hb_recv_mono
-            running_since = getattr(handle, "driver_running_since_mono", None)
-            heartbeat_from_current_run = heartbeat_recv is not None and (
-                running_since is None or heartbeat_recv >= running_since
-            )
-            heartbeat_ref = (
-                heartbeat_recv if heartbeat_from_current_run else running_since
-            )
-            heartbeat_age_s = (
-                None
-                if heartbeat_ref is None
-                else max(0.0, now_mono - float(heartbeat_ref))
-            )
-        heartbeat_stale = (
-            heartbeat_age_s is not None
-            and heartbeat_age_s > manager._heartbeat_timeout_s
-        )
-        capabilities_unavailable = (
-            driver_unavailable
-            or str(handle.driver_process_state) != "RUNNING"
-            or heartbeat_stale
-        )
-    elif driver_unavailable:
-        return _rpc_failure("driver_not_running", "driver not running")
-
-    # Interceptors remain authoritative even when a capabilities response will
-    # ultimately be served from the manager cache. This preserves the same ACL,
-    # modification, and provenance contract as the live-RPC path.
-    cmd = {"device_id": device_id, "action": action, "params": params}
-    ok, new_cmd, err = manager._apply_command_interceptors(
-        cmd,
-        request_id=request_id,
-        caller_process_id=caller_process_id,
-    )
-    if not ok:
-        message = None
-        details = err if isinstance(err, dict) else None
-        if isinstance(err, dict) and err.get("message") is not None:
-            message = str(err.get("message"))
-        elif err is not None:
-            message = str(err)
-        return _rpc_failure(
-            "command_interceptor_rejected",
-            message,
-            details=details,
-        )
-    if new_cmd is None:
-        return _rpc_failure("command_blocked", "command blocked")
-
-    target_device_id = str(new_cmd.get("device_id", device_id))
-    target_action = str(new_cmd.get("action", action))
-    target_params = new_cmd.get("params", params)
-    if (
-        capabilities_unavailable
-        and target_device_id == device_id
-        and target_action == "capabilities"
-    ):
-        cached = handle.capabilities
-        if not isinstance(cached, dict):
-            return _rpc_failure(
-                "driver_not_running", "driver not available for capabilities"
-            )
-        result = copy.deepcopy(cached)
-        build_payload = getattr(manager, "_build_manager_command_payload", None)
-        publish_event = getattr(manager, "_publish_manager_event", None)
-        if callable(build_payload) and callable(publish_event):
-            normalize_id = getattr(manager, "_normalize_id", None)
-            caller_process_id_text = (
-                normalize_id(caller_process_id)
-                if callable(normalize_id)
-                else (None if caller_process_id is None else str(caller_process_id))
-            )
-            payload = build_payload(
-                device_id=device_id,
-                action="capabilities",
-                params=target_params,
-                ok=True,
-                status="OK",
-                error=None,
-                result=result,
-                source_kind=source_kind,
-                source_id=source_id,
-                is_remote_target=False,
-                request_id=request_id,
-                caller_process_id=caller_process_id_text,
-            )
-            publish_event("manager.command", payload)
-        return {"status": "OK", "result": result}
-
-    # An interceptor may have rewritten a cached-capabilities request into a
-    # different action. Do not send that rewritten action to this same driver if
-    # it is known unavailable. Rewrites to another device retain normal routing.
-    if target_device_id == device_id and (driver_unavailable or capabilities_unavailable):
-        return _rpc_failure("driver_not_running", "driver not running")
-
-    return manager._call_device_rpc(
-        device_id=target_device_id,
-        action=target_action,
-        params=target_params,
-        request_id=request_id,
-        caller_process_id=caller_process_id,
-        source_kind=source_kind,
-        source_id=source_id,
-        is_remote_target=False,
+    Device commands are run by the DeviceRouter on the public RPC port, on a
+    worker per device. Here they would run on the manager's main loop and hold
+    up every other manager request for up to the device RPC timeout. Nothing in
+    the stack sends them here (the DeviceRouter is this port's only client and
+    handles every ``command`` itself), so a client that does is pointed at the
+    router instead. Commands for mirrored devices never reach this handler:
+    ``_handle_internal_rpc`` hands them to the federation forward workers first.
+    """
+    router_rpc = getattr(manager, "_external_rpc_bind", None)
+    where = f" ({router_rpc})" if router_rpc else ""
+    return _rpc_failure(
+        "command_wrong_endpoint",
+        (
+            "device commands are not run on the manager's internal RPC port; "
+            f"send them to the DeviceRouter on the manager's public RPC port{where}"
+        ),
+        details={
+            "device_id": req.get("device_id"),
+            "action": req.get("action"),
+            "router_rpc_bind": router_rpc,
+        },
     )
 
 

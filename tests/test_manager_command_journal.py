@@ -58,67 +58,6 @@ def _build_manager() -> Manager:
 
 
 class ManagerCommandSourceTests(unittest.TestCase):
-    def test_route_command_defaults_source_from_caller(self) -> None:
-        mgr = _build_manager()
-        captured = {}
-
-        mgr._driver_is_stopped = lambda _handle: False  # type: ignore[attr-defined]
-        mgr._apply_command_interceptors = (  # type: ignore[attr-defined]
-            lambda cmd, request_id, caller_process_id: (True, cmd, None)
-        )
-
-        def fake_call_device_rpc(**kwargs):
-            captured.update(kwargs)
-            return {"ok": True}
-
-        mgr._call_device_rpc = fake_call_device_rpc  # type: ignore[attr-defined]
-        resp = Manager._route_internal_request(  # type: ignore[arg-type]
-            mgr,
-            {
-                "type": "command",
-                "device_id": "trace1",
-                "action": "set_frequency",
-                "params": {"hz": 1.0},
-                "request_id": "req-1",
-                "caller_process_id": "sequencer",
-            },
-        )
-        self.assertTrue(resp.get("ok"))
-        self.assertEqual(captured.get("request_id"), "req-1")
-        self.assertEqual(captured.get("caller_process_id"), "sequencer")
-        self.assertEqual(captured.get("source_kind"), "process")
-        self.assertEqual(captured.get("source_id"), "sequencer")
-        self.assertFalse(bool(captured.get("is_remote_target")))
-
-    def test_route_command_uses_explicit_source_fields(self) -> None:
-        mgr = _build_manager()
-        captured = {}
-
-        mgr._driver_is_stopped = lambda _handle: False  # type: ignore[attr-defined]
-        mgr._apply_command_interceptors = (  # type: ignore[attr-defined]
-            lambda cmd, request_id, caller_process_id: (True, cmd, None)
-        )
-
-        def fake_call_device_rpc(**kwargs):
-            captured.update(kwargs)
-            return {"ok": True}
-
-        mgr._call_device_rpc = fake_call_device_rpc  # type: ignore[attr-defined]
-        resp = Manager._route_internal_request(  # type: ignore[arg-type]
-            mgr,
-            {
-                "type": "command",
-                "device_id": "trace1",
-                "action": "set_frequency",
-                "params": {"hz": 2.0},
-                "source_kind": "ui",
-                "source_id": "webui-main",
-            },
-        )
-        self.assertTrue(resp.get("ok"))
-        self.assertEqual(captured.get("source_kind"), "ui")
-        self.assertEqual(captured.get("source_id"), "webui-main")
-
     def test_command_journal_status_and_tail_when_disabled(self) -> None:
         mgr = _build_manager()
         status_resp = Manager._route_internal_request(  # type: ignore[arg-type]

@@ -35,10 +35,9 @@ from ._manager.driver_pub import ingest_telemetry as shared_ingest_telemetry
 # Phase 8.2.15: 21 route_*/publish_process_command_response forwarders
 # migrated onto ``RouteHandlersMixin``. Only ``route_process_rpc``
 # (which needs the Manager-side ``ManagedProcessState`` running-state
-# set) and ``apply_command_interceptors`` (same reason) stay imported
-# below — Manager's ``_route_process_rpc`` and
-# ``_apply_command_interceptors`` keep their thin wrappers because
-# moving the enum sets onto the mixin would force a circular import.
+# set) stays imported below — Manager's ``_route_process_rpc`` keeps its
+# thin wrapper because moving the enum set onto the mixin would force a
+# circular import.
 from ._manager.route_handlers import route_process_rpc as shared_route_process_rpc
 # Phase 8.2.6: ``handle_internal_rpc`` / ``route_internal_request`` /
 # ``ensure_route_registries`` migrated onto ``InternalRpcMixin``. Only
@@ -112,9 +111,6 @@ from ._manager.interceptor_routes import InterceptorRouteState
 # Phase 8.2.15: command-interceptor helper wrappers also migrated to
 # ``RouteHandlersMixin``. The two below stay as imports because they
 # need Manager-side enum sets the mixin can't reference.
-from ._manager.route_handlers import (
-    apply_command_interceptors as shared_apply_command_interceptors,
-)
 from ._manager.route_handlers import (
     command_interceptor_chain as shared_command_interceptor_chain,
 )
@@ -1963,21 +1959,6 @@ class Manager(
             device_id,
             action,
             match_route=self._match_command_interceptor_route,
-        )
-
-    def _apply_command_interceptors(
-        self, cmd: Json, *, request_id: str | None, caller_process_id: str | None
-    ) -> tuple[bool, Json | None, Json | None]:
-        return shared_apply_command_interceptors(
-            self,
-            cmd,
-            request_id=request_id,
-            caller_process_id=caller_process_id,
-            running_states={
-                ManagedProcessState.STARTING,
-                ManagedProcessState.RUNNING,
-                ManagedProcessState.STOPPING,
-            },
         )
 
     # Phase 8.2.6: ``_handle_internal_rpc`` is now provided by
