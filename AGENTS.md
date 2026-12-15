@@ -39,19 +39,16 @@ uv run python -m unittest discover -s tests -p "test_*.py" -q
 # (tests/ is a namespace package, no __init__.py).
 uv run pytest -q
 
-# Typecheck (2 pre-existing errors as of 2026-06-18; do not introduce new ones)
+# Typecheck (clean as of 2026-12-14; do not introduce errors)
 uv run mypy src/experiment_control
 ```
 
 ## Known pre-existing test/lint state (baseline, do not regress)
 
-- `mypy`: 2 errors in 2 files (143 source files checked) as of 2026-06-18. The two
-  known errors — do not regress, do not add more:
-  - `utils/manager_network.py:153` `[arg-type]` (`_build_tcp_endpoint` arg `str | int` vs `str`)
-  - `manager.py:424` `[assignment]` (`float | None` vs base `LifecycleMixin` `float`)
+- `mypy`: no errors (159 source files checked) as of 2026-12-14. Keep it clean.
 - `pytest`: passes (collection fixed via `pythonpath = ["."]` in pyproject;
-  723 passed, 1 skipped, +249 subtests as of 2026-06-18).
-- `unittest discover`: passes (717 tests, 1 skipped as of 2026-06-18).
+  1664 tests collected as of 2026-12-14).
+- `unittest discover`: passes (1619 tests, 1 skipped as of 2026-12-14).
 
 ## Frontend (React UI)
 
