@@ -45,17 +45,6 @@ BASE_REF = "origin/master"
 PACKAGED_UI = "src/experiment_control/_ui_dist"
 UI_SOURCE = "web/react_ui"
 
-# Files under the incremental C901 complexity guard.
-COMPLEXITY_GUARD_FILES = [
-    "src/experiment_control/utils/command_interceptors.py",
-    "src/experiment_control/utils/network_hosts.py",
-    "src/experiment_control/processes/stream_analysis.py",
-    "src/experiment_control/processes/influx_writer.py",
-    "src/experiment_control/sequencer/sequencer.py",
-    "src/experiment_control/processes/interlock.py",
-    "src/experiment_control/processes/watchdog.py",
-]
-
 IN_GITHUB_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 
 
@@ -139,7 +128,9 @@ def step_lint() -> None:
 
 
 def step_complexity() -> None:
-    _run(["uv", "run", "ruff", "check", *COMPLEXITY_GUARD_FILES, "--select", "C901"])
+    # C901 over all of src; existing offenders may not grow
+    # (scripts/complexity_baseline.json).
+    _run(["uv", "run", "python", "scripts/complexity_guard.py"])
 
 
 def step_tests() -> None:
@@ -244,7 +235,7 @@ STEPS: list[Step] = [
     # job "python" == ci.yml `validate`
     Step("sync", "python", step_sync, prerequisite=True, detail="uv sync"),
     Step("lint", "python", step_lint, detail="ruff check src tests examples"),
-    Step("complexity", "python", step_complexity, detail="ruff --select C901 (guarded files)"),
+    Step("complexity", "python", step_complexity, detail="ruff C901 over src, against scripts/complexity_baseline.json"),
     Step("tests", "python", step_tests, detail="unittest discover"),
     Step("wheel", "python", step_build_and_verify_wheel, quick=False, detail="uv build + bundled UI check"),
     # job "ui" == ci.yml `ui_validate`

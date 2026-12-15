@@ -29,8 +29,11 @@ The individual commands:
 # Lint (must pass before commit)
 uv run ruff check src tests examples
 
-# Complexity guard (incremental; runs in CI)
-uv run ruff check src/experiment_control/utils/command_interceptors.py src/experiment_control/utils/network_hosts.py src/experiment_control/processes/stream_analysis.py src/experiment_control/processes/influx_writer.py src/experiment_control/sequencer/sequencer.py src/experiment_control/processes/interlock.py src/experiment_control/processes/watchdog.py --select C901
+# Complexity guard (runs in CI): ruff C901 (limit 10) over all of src. Functions
+# already over the limit are in scripts/complexity_baseline.json and may not grow.
+uv run python scripts/complexity_guard.py
+# After making a baselined function simpler, lower its entry (review the diff):
+uv run python scripts/complexity_guard.py --update
 
 # Tests (both runners work; CI uses unittest discover)
 uv run python -m unittest discover -s tests -p "test_*.py" -q
