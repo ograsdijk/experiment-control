@@ -28,6 +28,7 @@ from experiment_control.processes.hdf_writer import (  # noqa: E402
     _BG_SENTINEL,
     _CaptureSequencerYamlRequest,
     _FlushBatch,
+    _RecordRunInProgressRequest,
     _convert_value,
     _create_device_dataset,
     _dtype_for,
@@ -50,6 +51,20 @@ def test_hdf_frame_metadata_dtype_rejects_reserved_or_incompatible_fields() -> N
     for dtype in invalid:
         with np.testing.assert_raises(ValueError):
             hdf_writer_module._validated_frame_metadata_dtype(dtype)  # noqa: SLF001
+
+
+def _drop_run_in_progress_checks(writer: HdfWriter) -> None:
+    """Remove the check every file open queues, for tests that read the queue."""
+    kept = []
+    while True:
+        try:
+            item = writer._bg_queue.get_nowait()  # noqa: SLF001
+        except queue.Empty:
+            break
+        if not isinstance(item, _RecordRunInProgressRequest):
+            kept.append(item)
+    for item in kept:
+        writer._bg_queue.put_nowait(item)  # noqa: SLF001
 
 
 def _as_text(value: object) -> str:
@@ -233,6 +248,7 @@ class HdfWriterSequencerTests(unittest.TestCase):
                         require_profile=False,
                     ),
                 )
+                _drop_run_in_progress_checks(writer)
                 writer._bg_thread = threading.Thread()  # noqa: SLF001
                 writer._capture_sequencer_yaml_snapshot = (  # type: ignore[method-assign]
                     lambda **_kwargs: (_ for _ in ()).throw(
@@ -445,6 +461,7 @@ class HdfWriterSequencerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with h5py.File(Path(td) / "test.h5", "w") as h5:
                 writer = self._make_configured_writer(h5)
+                _drop_run_in_progress_checks(writer)
                 writer._bg_thread = threading.Thread()  # noqa: SLF001
                 writer._handle_sequencer_lifecycle(  # noqa: SLF001
                     {
@@ -550,6 +567,336 @@ class HdfWriterSequencerTests(unittest.TestCase):
                 row = writer._sequencer_events_ds[0]  # noqa: SLF001
                 self.assertEqual(_as_text(row["event"]), "yaml_snapshot_failed")
                 self.assertIn("not started run 3", _as_text(row["message"]))
+
+    @staticmethod
+    def _sequencer_rpc(
+        status: dict, *, yaml_run_id: int | None = 7
+    ) -> "tuple[list[str], object]":
+        """Fake `_manager_rpc` answering sequencer.status and loaded_yaml."""
+        calls: list[str] = []
+
+        def fake(_ctx, _endpoint, req, timeout_ms):  # noqa: ANN001, ARG001
+            kind = req["request"]["type"]
+            calls.append(kind)
+            if kind == "sequencer.status":
+                return {"ok": True, "result": status}
+            if kind == "sequencer.loaded_yaml":
+                return {
+                    "ok": True,
+                    "result": {
+                        "loaded": True,
+                        "text": "steps: []",
+                        "source": "library://scan",
+                        "run_id": yaml_run_id,
+                    },
+                }
+            raise AssertionError(f"unexpected rpc {kind}")
+
+        return calls, fake
+
+    @staticmethod
+    def _take_run_in_progress_check(writer: HdfWriter) -> _RecordRunInProgressRequest:
+        req = writer._bg_queue.get_nowait()  # noqa: SLF001
+        assert isinstance(req, _RecordRunInProgressRequest)
+        return req
+
+    def test_opening_a_file_queues_a_run_in_progress_check(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with h5py.File(Path(td) / "test.h5", "w") as h5:
+                writer = self._make_configured_writer(h5)
+                req = self._take_run_in_progress_check(writer)
+                self.assertEqual(req.process_id, "sequencer")
+                self.assertEqual(req.measurement_id, writer._measurement_id)  # noqa: SLF001
+                self.assertTrue(req.measurement_id)
+
+    def test_file_opened_during_a_run_records_run_and_yaml(self) -> None:
+        for state in ("RUNNING", "PAUSED", "STOP_REQUESTED"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as td:
+                with h5py.File(Path(td) / "test.h5", "w") as h5:
+                    writer = self._make_configured_writer(h5)
+                    req = self._take_run_in_progress_check(writer)
+                    calls, fake = self._sequencer_rpc(
+                        {
+                            "state": state,
+                            "run_id": 7,
+                            "vars": {"n": 3, "total": 6},
+                            "vars_override": {"n": 3},
+                            "active_sequence_id": "scan",
+                            "loaded_source": "library://scan",
+                            "context_columns": {"n": "int64"},
+                        }
+                    )
+                    with patch.object(hdf_writer_module, "_manager_rpc", fake):
+                        writer._dispatch_bg_request(req)  # noqa: SLF001
+
+                    self.assertEqual(
+                        calls, ["sequencer.status", "sequencer.loaded_yaml"]
+                    )
+                    events = writer._sequencer_events_ds  # noqa: SLF001
+                    assert events is not None
+                    self.assertEqual(int(events.shape[0]), 2)
+                    row = events[0]
+                    self.assertEqual(_as_text(row["event"]), "run_in_progress")
+                    self.assertEqual(_as_text(row["source"]), "hdf_writer")
+                    payload = json.loads(_as_text(row["payload_json"]))
+                    self.assertEqual(payload["run_id"], 7)
+                    self.assertEqual(payload["state"], state)
+                    self.assertEqual(payload["vars_override"], {"n": 3})
+                    self.assertEqual(payload["vars"], {"n": 3, "total": 6})
+                    self.assertEqual(payload["active_sequence_id"], "scan")
+                    self.assertEqual(payload["loaded_source"], "library://scan")
+                    self.assertEqual(payload["context_columns"], {"n": "int64"})
+                    link = events[1]
+                    self.assertEqual(_as_text(link["event"]), "yaml_snapshot")
+                    self.assertEqual(
+                        json.loads(_as_text(link["payload_json"]))["run_id"], 7
+                    )
+                    yaml_ds = writer._sequencer_yaml_ds  # noqa: SLF001
+                    assert yaml_ds is not None
+                    self.assertEqual(int(yaml_ds.shape[0]), 1)
+                    self.assertEqual(_as_text(yaml_ds[0]["text"]), "steps: []")
+
+    def test_file_opened_while_idle_records_nothing(self) -> None:
+        for state in ("IDLE", "STOPPED", "ERROR"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as td:
+                with h5py.File(Path(td) / "test.h5", "w") as h5:
+                    writer = self._make_configured_writer(h5)
+                    req = self._take_run_in_progress_check(writer)
+                    calls, fake = self._sequencer_rpc({"state": state, "run_id": 7})
+                    with patch.object(hdf_writer_module, "_manager_rpc", fake):
+                        writer._dispatch_bg_request(req)  # noqa: SLF001
+                    self.assertEqual(calls, ["sequencer.status"])
+                    assert writer._sequencer_events_ds is not None  # noqa: SLF001
+                    self.assertEqual(int(writer._sequencer_events_ds.shape[0]), 0)  # noqa: SLF001
+
+    def test_failed_check_is_recorded_in_the_file(self) -> None:
+        cases = (
+            ({"side_effect": TimeoutError("no reply")}, "no reply"),
+            (
+                {
+                    "return_value": {
+                        "ok": False,
+                        "error": {"code": "timeout", "message": "process busy"},
+                    }
+                },
+                "process busy",
+            ),
+            ({"return_value": {"ok": True, "result": None}}, "missing result"),
+        )
+        for rpc, expected in cases:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as td:
+                with h5py.File(Path(td) / "test.h5", "w") as h5:
+                    writer = self._make_configured_writer(h5)
+                    req = self._take_run_in_progress_check(writer)
+                    with patch.object(hdf_writer_module, "_manager_rpc", **rpc):
+                        writer._dispatch_bg_request(req)  # noqa: SLF001
+                    events = writer._sequencer_events_ds  # noqa: SLF001
+                    assert events is not None
+                    self.assertEqual(int(events.shape[0]), 1)
+                    row = events[0]
+                    self.assertEqual(
+                        _as_text(row["event"]), "run_in_progress_check_failed"
+                    )
+                    self.assertFalse(bool(row["ok"]))
+                    self.assertIn(expected, _as_text(row["message"]))
+                    self.assertEqual(
+                        writer._error_counts.get("run_in_progress.status_rpc"), 1  # noqa: SLF001
+                    )
+
+    def test_no_sequencer_in_stack_records_nothing(self) -> None:
+        for code in ("unknown_process", "process_not_running"):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as td:
+                with h5py.File(Path(td) / "test.h5", "w") as h5:
+                    writer = self._make_configured_writer(h5)
+                    req = self._take_run_in_progress_check(writer)
+                    with patch.object(
+                        hdf_writer_module,
+                        "_manager_rpc",
+                        return_value={"ok": False, "error": {"code": code}},
+                    ):
+                        writer._dispatch_bg_request(req)  # noqa: SLF001
+                    assert writer._sequencer_events_ds is not None  # noqa: SLF001
+                    self.assertEqual(int(writer._sequencer_events_ds.shape[0]), 0)  # noqa: SLF001
+
+    def test_full_queue_at_file_open_is_recorded_in_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with h5py.File(Path(td) / "test.h5", "w") as h5:
+                writer = HdfWriter(
+                    out_dir="data",
+                    filename=None,
+                    manager_rpc="tcp://127.0.0.1:65531",
+                    manager_pub="tcp://127.0.0.1:65532",
+                    rpc_timeout_ms=2000,
+                    timezone="America/Chicago",
+                    rcvhwm=1000,
+                    write_every_s=1.0,
+                    buffer_max_messages=1000,
+                    flush_every_n=10,
+                    flush_every_s=1.0,
+                    disabled_devices=[],
+                )
+                writer._bg_queue = queue.Queue(maxsize=1)  # noqa: SLF001
+                writer._bg_queue.put_nowait(_FlushBatch())  # noqa: SLF001
+                writer._configure_active_file(  # noqa: SLF001
+                    h5,
+                    write_every_s=1.0,
+                    load_manager_state=False,
+                    measurement_meta=writer._build_measurement_metadata(  # noqa: SLF001
+                        profile_id=None, values=None, require_profile=False
+                    ),
+                )
+                events = writer._sequencer_events_ds  # noqa: SLF001
+                assert events is not None
+                self.assertEqual(int(events.shape[0]), 1)
+                self.assertEqual(
+                    _as_text(events[0]["event"]), "run_in_progress_check_failed"
+                )
+                self.assertIn("queue full", _as_text(events[0]["message"]))
+
+    def test_check_for_a_replaced_file_is_discarded(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with h5py.File(Path(td) / "test.h5", "w") as h5:
+                writer = self._make_configured_writer(h5)
+                req = self._take_run_in_progress_check(writer)
+                req.measurement_id = "an-older-file"
+                calls, fake = self._sequencer_rpc({"state": "RUNNING", "run_id": 7})
+                with patch.object(hdf_writer_module, "_manager_rpc", fake):
+                    writer._dispatch_bg_request(req)  # noqa: SLF001
+                self.assertEqual(calls, ["sequencer.status"])
+                assert writer._sequencer_events_ds is not None  # noqa: SLF001
+                self.assertEqual(int(writer._sequencer_events_ds.shape[0]), 0)  # noqa: SLF001
+
+    def test_start_event_after_run_in_progress_skips_second_yaml(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with h5py.File(Path(td) / "test.h5", "w") as h5:
+                writer = self._make_configured_writer(h5)
+                req = self._take_run_in_progress_check(writer)
+                _calls, fake = self._sequencer_rpc({"state": "RUNNING", "run_id": 7})
+                with patch.object(hdf_writer_module, "_manager_rpc", fake):
+                    writer._dispatch_bg_request(req)  # noqa: SLF001
+                writer._bg_thread = threading.Thread()  # noqa: SLF001
+                writer._handle_sequencer_lifecycle(  # noqa: SLF001
+                    {
+                        "process_id": "sequencer",
+                        "event": "start",
+                        "ok": True,
+                        "payload": {"run_id": 7},
+                        "ts": {"t_wall": 1.0, "t_mono": 2.0},
+                    }
+                )
+                events = writer._sequencer_events_ds  # noqa: SLF001
+                assert events is not None
+                self.assertEqual(
+                    [_as_text(row["event"]) for row in events[:]],
+                    ["run_in_progress", "yaml_snapshot", "start"],
+                )
+                self.assertTrue(writer._bg_queue.empty())  # noqa: SLF001
+
+    def test_run_in_progress_after_start_event_records_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with h5py.File(Path(td) / "test.h5", "w") as h5:
+                writer = self._make_configured_writer(h5)
+                req = self._take_run_in_progress_check(writer)
+                writer._bg_thread = threading.Thread()  # noqa: SLF001
+                writer._handle_sequencer_lifecycle(  # noqa: SLF001
+                    {
+                        "process_id": "sequencer",
+                        "event": "start",
+                        "ok": True,
+                        "payload": {"run_id": 7},
+                        "ts": {"t_wall": 1.0, "t_mono": 2.0},
+                    }
+                )
+                calls, fake = self._sequencer_rpc({"state": "RUNNING", "run_id": 7})
+                with patch.object(hdf_writer_module, "_manager_rpc", fake):
+                    writer._dispatch_bg_request(req)  # noqa: SLF001
+                self.assertEqual(calls, ["sequencer.status"])
+                events = writer._sequencer_events_ds  # noqa: SLF001
+                assert events is not None
+                self.assertEqual(
+                    [_as_text(row["event"]) for row in events[:]], ["start"]
+                )
+
+    def test_rotate_during_a_run_records_it_in_the_new_file_only(self) -> None:
+        with _temp_dir() as td:
+            writer = _make_bg_test_writer()
+            writer._out_dir = Path(td)  # noqa: SLF001
+            writer._start_writing_file(filename="old.h5")  # noqa: SLF001
+            first = self._take_run_in_progress_check(writer)
+            # The run started while old.h5 was open: its start event is there.
+            writer._bg_thread = threading.Thread()  # noqa: SLF001
+            writer._handle_sequencer_lifecycle(  # noqa: SLF001
+                {
+                    "process_id": "sequencer",
+                    "event": "start",
+                    "ok": True,
+                    "payload": {"run_id": 7},
+                    "ts": {"t_wall": 1.0, "t_mono": 2.0},
+                }
+            )
+            writer._bg_queue.get_nowait()  # the start event's YAML capture  # noqa: SLF001
+            writer._bg_thread = None  # noqa: SLF001
+
+            writer._rotate_file(filename="new.h5")  # noqa: SLF001
+            second = self._take_run_in_progress_check(writer)
+            self.assertNotEqual(second.measurement_id, first.measurement_id)
+            self.assertTrue(writer._bg_queue.empty())  # noqa: SLF001
+
+            calls, fake = self._sequencer_rpc({"state": "RUNNING", "run_id": 7})
+            with patch.object(hdf_writer_module, "_manager_rpc", fake):
+                # The old file's check is stale now and writes nothing.
+                writer._dispatch_bg_request(first)  # noqa: SLF001
+                writer._dispatch_bg_request(second)  # noqa: SLF001
+            self.assertEqual(
+                calls,
+                ["sequencer.status", "sequencer.status", "sequencer.loaded_yaml"],
+            )
+            writer._stop_writing_file()  # noqa: SLF001
+
+            with h5py.File(Path(td) / "old.h5", "r") as old:
+                old_events = [
+                    _as_text(row["event"]) for row in old["sequencer/events"][:]
+                ]
+            with h5py.File(Path(td) / "new.h5", "r") as new:
+                new_events = [
+                    _as_text(row["event"]) for row in new["sequencer/events"][:]
+                ]
+                self.assertEqual(int(new["sequencer/yaml_snapshots"].shape[0]), 1)
+            self.assertEqual(old_events, ["start"])
+            self.assertEqual(new_events, ["run_in_progress", "yaml_snapshot"])
+
+    def test_failed_rotate_queues_no_check(self) -> None:
+        with _temp_dir() as td:
+            writer = _make_bg_test_writer()
+            writer._out_dir = Path(td)  # noqa: SLF001
+            writer._start_writing_file(filename="old.h5")  # noqa: SLF001
+            self._take_run_in_progress_check(writer)
+            writer._process_id = "hdf_writer"  # noqa: SLF001
+            writer._fetch_config_with_backoff = lambda **k: None  # type: ignore[method-assign]  # noqa: SLF001,E731
+
+            with self.assertRaises(RuntimeError):
+                writer._rotate_file(filename="new.h5")  # noqa: SLF001
+
+            self.assertTrue(writer._bg_queue.empty())  # noqa: SLF001
+            writer._stop_writing_file()  # noqa: SLF001
+
+    def test_new_file_records_the_same_run_again(self) -> None:
+        # The run id set is per file: a rotated file gets its own record.
+        with tempfile.TemporaryDirectory() as td:
+            with h5py.File(Path(td) / "first.h5", "w") as h5:
+                writer = self._make_configured_writer(h5)
+                writer._file_recorded_run_ids.add(7)  # noqa: SLF001
+            with h5py.File(Path(td) / "second.h5", "w") as h5:
+                writer._configure_active_file(  # noqa: SLF001
+                    h5,
+                    write_every_s=1.0,
+                    load_manager_state=False,
+                    measurement_meta=writer._build_measurement_metadata(  # noqa: SLF001
+                        profile_id=None, values=None, require_profile=False
+                    ),
+                )
+                self.assertEqual(writer._file_recorded_run_ids, set())  # noqa: SLF001
+
 
 class HdfWriterStrictStreamTests(unittest.TestCase):
     @staticmethod
@@ -4314,6 +4661,7 @@ class HdfWriterLosslessHandoffTests(unittest.TestCase):
             writer._publish_process_event = lambda **_k: True  # type: ignore[method-assign]  # noqa: SLF001,E731
             with h5py.File(root / "defer.h5", "w") as h5:
                 self._configure(writer, h5)
+                _drop_run_in_progress_checks(writer)
                 key = ("trace1", "trace")
                 seqs = list(range(1, 6))
                 self._seed_stream(writer, key, seqs)

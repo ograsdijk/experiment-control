@@ -53,6 +53,7 @@ from .hdf_writer_bg import (
     _FileOpRequest as _FileOpRequest,
     _FlushBatch as _FlushBatch,
     _MeasurementNoteRequest as _MeasurementNoteRequest,
+    _RecordRunInProgressRequest as _RecordRunInProgressRequest,
     _RotateRequest as _RotateRequest,
     _StartWritingRequest as _StartWritingRequest,
     _StopWritingRequest as _StopWritingRequest,
@@ -77,6 +78,13 @@ Json = dict[str, Any]
 EventLogMode = Literal["all", "failures_only", "none"]
 EVENT_LOG_MODES: tuple[EventLogMode, ...] = ("all", "failures_only", "none")
 _RUN_METADATA_TRANSPORT_ALLOWANCE_MS = 250
+# Sequencer states in which a run is active (it may still take shots while a
+# stop waits for an atomic block or parallel join: STOP_REQUESTED).
+_RUN_ACTIVE_STATES = frozenset({"RUNNING", "PAUSED", "STOP_REQUESTED"})
+_RUN_STATUS_TIMEOUT_MS = 500
+# Process-RPC errors meaning this stack has no sequencer to ask, or it is not
+# running, so no run can be in progress.
+_NO_SEQUENCER_ERROR_CODES = frozenset({"unknown_process", "process_not_running"})
 # RPCs that stay available while an async stop/rotate runs on the bg thread.
 # Everything else returns `file_op_in_progress` (see HdfWriter._handle_rpc).
 _RPCS_ALLOWED_DURING_FILE_OP = frozenset(
@@ -542,6 +550,10 @@ class HdfWriter(ManagedProcessBase):
         self._sequencer_events_ds: h5py.Dataset | None = None
         self._sequencer_yaml_ds: h5py.Dataset | None = None
         self._sequencer_yaml_next_id: int = 0
+        # Sequencer run ids this file already holds a run record for (its
+        # `start` event or a `run_in_progress` event), so a run that starts
+        # while a file is being opened is recorded once.
+        self._file_recorded_run_ids: set[int] = set()
         self._measurement_group: h5py.Group | None = None
         self._measurement_header_ds: h5py.Dataset | None = None
         self._measurement_notes_ds: h5py.Dataset | None = None
@@ -1272,6 +1284,167 @@ class HdfWriter(ManagedProcessBase):
                 message="loaded_yaml snapshot skipped: background queue full",
             )
 
+    def _enqueue_run_in_progress_check(self) -> None:
+        # Called at the end of `_configure_active_file` (start, rotate,
+        # autostart), under `_h5_lock`. The queue exists before the bg thread
+        # starts, so the autostart file is checked once the thread runs.
+        if self._bg_thread_dead:
+            return
+        req = _RecordRunInProgressRequest(
+            process_id=self._sequencer_process_id,
+            measurement_id=self._measurement_id or "",
+        )
+        try:
+            self._bg_queue.put_nowait(req)
+        except queue.Full:
+            self._bump_error("run_in_progress.queue_full")
+            self._append_run_in_progress_failure_locked(
+                process_id=req.process_id,
+                message="run check skipped: background queue full",
+            )
+
+    def _capture_sequencer_yaml_for_run(
+        self, *, process_id: str, measurement_id: str, run_id: int | None
+    ) -> None:
+        """Snapshot the loaded YAML for `run_id`; record a failure row."""
+        _snapshot_id, snapshot_error = self._capture_sequencer_yaml_snapshot(
+            process_id=process_id,
+            expected_measurement_id=measurement_id,
+            expected_run_id=run_id,
+        )
+        if not snapshot_error or "stale measurement" in snapshot_error:
+            return
+        with self._h5_lock:
+            if measurement_id and self._measurement_id != measurement_id:
+                return
+            self._append_sequencer_yaml_capture_failure_locked(
+                process_id=process_id,
+                message=snapshot_error,
+            )
+
+    def _record_run_in_progress(self, req: _RecordRunInProgressRequest) -> None:
+        """Record a run that was already active when this file was opened.
+
+        Runs on the bg thread. An idle sequencer, or none in this stack,
+        leaves no row: most files are opened between runs. A check that
+        could not tell (no reply, bad reply) leaves a
+        `run_in_progress_check_failed` row, so a file never silently lacks
+        the record of a run it may hold.
+        """
+        process_id = str(req.process_id or self._sequencer_process_id)
+        result, failure = self._fetch_sequencer_run_status(process_id)
+        if failure is not None:
+            self._bump_error("run_in_progress.status_rpc")
+            with self._h5_lock:
+                if req.measurement_id and self._measurement_id != req.measurement_id:
+                    return
+                self._append_run_in_progress_failure_locked(
+                    process_id=process_id, message=failure
+                )
+            return
+        if result is None:
+            return
+        state = str(result.get("state") or "").upper()
+        run_id_raw = result.get("run_id")
+        if state not in _RUN_ACTIVE_STATES:
+            return
+        if isinstance(run_id_raw, bool) or not isinstance(run_id_raw, int):
+            return
+        run_id = int(run_id_raw)
+        with self._h5_lock:
+            if req.measurement_id and self._measurement_id != req.measurement_id:
+                return
+            if self._sequencer_events_ds is None:
+                return
+            if run_id in self._file_recorded_run_ids:
+                return
+            self._file_recorded_run_ids.add(run_id)
+            # The fields of the `start` event this row stands in for, plus
+            # the state the run was in when the file was opened.
+            payload = {
+                "run_id": run_id,
+                "state": state,
+                "active_sequence_id": result.get("active_sequence_id"),
+                "loaded_source": result.get("loaded_source"),
+                "context_columns": result.get("context_columns"),
+                "vars_override": result.get("vars_override") or {},
+                "vars": result.get("vars") or {},
+            }
+            try:
+                payload_json = json.dumps(payload)
+            except (TypeError, ValueError):
+                payload_json = json.dumps(payload, default=str)
+            self._append_sequencer_event_row(
+                t_wall=time.time(),
+                t_mono=time.monotonic(),
+                process_id=process_id,
+                event="run_in_progress",
+                source="hdf_writer",
+                ok=True,
+                message="file opened during a sequencer run",
+                payload_json=payload_json,
+                yaml_snapshot_id=-1,
+            )
+        self._capture_sequencer_yaml_for_run(
+            process_id=process_id,
+            measurement_id=req.measurement_id,
+            run_id=run_id,
+        )
+
+    def _fetch_sequencer_run_status(
+        self, process_id: str
+    ) -> tuple[Json | None, str | None]:
+        """Return (status result, None), (None, None) when there is no
+        sequencer to ask, or (None, failure message)."""
+        try:
+            resp = _manager_rpc(
+                self._ctx,
+                self._manager_rpc,
+                {
+                    "type": "manager.processes.rpc",
+                    "process_id": process_id,
+                    "request": {
+                        "type": "sequencer.status",
+                        "request_id": "hdf-run-in-progress",
+                    },
+                },
+                # Runs on the bg flush thread ahead of the YAML capture; a
+                # status reply is cheap, so keep the stall short.
+                timeout_ms=_RUN_STATUS_TIMEOUT_MS,
+            )
+        except Exception as exc:
+            return None, f"sequencer.status rpc failed: {exc}"
+        if not isinstance(resp, dict):
+            return None, "sequencer.status rpc invalid response"
+        if resp.get("ok") is False:
+            err = resp.get("error")
+            code = err.get("code") if isinstance(err, dict) else None
+            if code in _NO_SEQUENCER_ERROR_CODES:
+                return None, None
+            if isinstance(err, dict):
+                return None, str(err.get("message") or code or "rpc error")
+            return None, str(err or "rpc error")
+        result = resp.get("result")
+        if not isinstance(result, dict):
+            return None, "sequencer.status rpc missing result"
+        return result, None
+
+    def _append_run_in_progress_failure_locked(
+        self, *, process_id: str, message: str
+    ) -> None:
+        self._assert_h5_locked()
+        self._append_sequencer_event_row(
+            t_wall=time.time(),
+            t_mono=time.monotonic(),
+            process_id=process_id,
+            event="run_in_progress_check_failed",
+            source="hdf_writer",
+            ok=False,
+            message=message,
+            payload_json=json.dumps({"process_id": process_id}),
+            yaml_snapshot_id=-1,
+        )
+
     def _collect_required_run_metadata(
         self, configs: list[Json]
     ) -> list[tuple[str, Json]]:
@@ -1621,22 +1794,14 @@ class HdfWriter(ManagedProcessBase):
         if isinstance(req, _CaptureSequencerYamlRequest):
             # Slow sequencer.loaded_yaml RPC, run off the main drain loop so
             # sequencer lifecycle handling never stalls stream chunk draining.
-            _snapshot_id, snapshot_error = self._capture_sequencer_yaml_snapshot(
+            self._capture_sequencer_yaml_for_run(
                 process_id=req.process_id,
-                expected_measurement_id=req.measurement_id,
-                expected_run_id=req.run_id,
+                measurement_id=req.measurement_id,
+                run_id=req.run_id,
             )
-            if snapshot_error and "stale measurement" not in snapshot_error:
-                with self._h5_lock:
-                    if (
-                        req.measurement_id
-                        and self._measurement_id != req.measurement_id
-                    ):
-                        return
-                    self._append_sequencer_yaml_capture_failure_locked(
-                        process_id=req.process_id,
-                        message=snapshot_error,
-                    )
+            return
+        if isinstance(req, _RecordRunInProgressRequest):
+            self._record_run_in_progress(req)
             return
         # Synchronous RPC request types are wired in a follow-up step;
         # for now anything else surfaces as an explicit error to the
@@ -2176,6 +2341,7 @@ class HdfWriter(ManagedProcessBase):
             "sequencer_events_ds": self._sequencer_events_ds,
             "sequencer_yaml_ds": self._sequencer_yaml_ds,
             "sequencer_yaml_next_id": self._sequencer_yaml_next_id,
+            "file_recorded_run_ids": self._file_recorded_run_ids,
             "measurement_group": self._measurement_group,
             "measurement_header_ds": self._measurement_header_ds,
             "measurement_notes_ds": self._measurement_notes_ds,
@@ -2240,6 +2406,7 @@ class HdfWriter(ManagedProcessBase):
         self._sequencer_events_ds = state["sequencer_events_ds"]
         self._sequencer_yaml_ds = state["sequencer_yaml_ds"]
         self._sequencer_yaml_next_id = int(state["sequencer_yaml_next_id"])
+        self._file_recorded_run_ids = state["file_recorded_run_ids"]
         self._measurement_group = state["measurement_group"]
         self._measurement_header_ds = state["measurement_header_ds"]
         self._measurement_notes_ds = state["measurement_notes_ds"]
@@ -2316,6 +2483,7 @@ class HdfWriter(ManagedProcessBase):
         self._sequencer_events_ds = None
         self._sequencer_yaml_ds = None
         self._sequencer_yaml_next_id = 0
+        self._file_recorded_run_ids = set()
         self._measurement_group = None
         self._measurement_header_ds = None
         self._measurement_notes_ds = None
@@ -2884,6 +3052,7 @@ class HdfWriter(ManagedProcessBase):
         now = time.monotonic()
         self._last_flush = now
         self._next_write = now + write_every_s
+        self._enqueue_run_in_progress_check()
 
     def _clear_stream_buffer(self, buf: dict[str, list[Any]]) -> None:
         for key in (
@@ -3714,9 +3883,16 @@ class HdfWriter(ManagedProcessBase):
             yaml_snapshot_id=yaml_snapshot_id,
         )
         if event == "start" and ok:
+            run_id = _lifecycle_run_id(msg)
+            if run_id is not None:
+                # A file opened as this run started may already hold a
+                # `run_in_progress` record and YAML snapshot for it.
+                if run_id in self._file_recorded_run_ids:
+                    return
+                self._file_recorded_run_ids.add(run_id)
             self._enqueue_sequencer_yaml_capture(
                 process_id=process_id,
-                run_id=_lifecycle_run_id(msg),
+                run_id=run_id,
             )
 
     def _drain_socket(self) -> None:
