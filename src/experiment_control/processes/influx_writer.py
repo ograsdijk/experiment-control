@@ -1034,6 +1034,22 @@ class InfluxWriterProcess(ManagedProcessBase):
         state.last_retry_after_s = retry_after
         state.next_attempt_mono = time.monotonic() + retry_after
 
+    def _record_destination_connection_error(self, destination_name: str) -> None:
+        """Back off a destination that could not be reached (no HTTP reply).
+
+        Connection refused, DNS failure, timeouts and dropped connections get
+        the same exponential backoff as an HTTP error without Retry-After
+        (1, 2, 4 ... 60 s). Without it, an unreachable server was retried on
+        every flush, and a host that did not answer held the HTTP thread for
+        the full request timeout on every queued batch. Points stay queued.
+        """
+        state = self._destination_retry_state(destination_name)
+        state.consecutive_failures += 1
+        state.last_status = None
+        retry_after = self._fallback_retry_delay(state.consecutive_failures)
+        state.last_retry_after_s = retry_after
+        state.next_attempt_mono = time.monotonic() + retry_after
+
     @staticmethod
     def _write_batch_http(
         *,
@@ -1124,11 +1140,16 @@ class InfluxWriterProcess(ManagedProcessBase):
                 )
             return False
         except URLError as e:
+            self._record_destination_connection_error(destination_name)
             with self._counters_lock:
                 self._write_errors += 1
                 self._last_error = f"URLError destination={destination_name}: {e}"
             return False
         except Exception as e:
+            # Timeouts and dropped connections while reading the reply
+            # (TimeoutError, ConnectionResetError, http.client errors) land
+            # here, as do configuration errors such as an invalid URL.
+            self._record_destination_connection_error(destination_name)
             with self._counters_lock:
                 self._write_errors += 1
                 self._last_error = f"write failed destination={destination_name}: {e}"
