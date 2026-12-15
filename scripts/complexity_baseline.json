@@ -1,0 +1,232 @@
+{
+  "comment": "C901 offenders allowed by scripts/complexity_guard.py, at their complexity when recorded (limit 10). Lower entries as functions get simpler; never raise one to make a change pass.",
+  "functions": {
+    "src/experiment_control/_driver/discovery.py": {
+      "_coerce_simple_value": [11],
+      "_jsonable_default": [12],
+      "_parse_simple_annotation": [11],
+      "discover_device_members": [21]
+    },
+    "src/experiment_control/_driver/loading.py": {
+      "import_class": [12]
+    },
+    "src/experiment_control/_driver/runner.py": {
+      "_rpc_dispatch_device_command": [14],
+      "_rpc_route_set": [11],
+      "read_telemetry": [14],
+      "run": [11]
+    },
+    "src/experiment_control/_manager/config.py": {
+      "_coerce_auto_reconnect": [13],
+      "device_spec_from_yaml": [13]
+    },
+    "src/experiment_control/_manager/device_routing.py": {
+      "_route_command": [14]
+    },
+    "src/experiment_control/_manager/driver_heartbeat_policy.py": {
+      "enforce_device_driver_heartbeat_timeout": [13]
+    },
+    "src/experiment_control/_manager/driver_pub.py": {
+      "handle_driver_pub": [14],
+      "ingest_telemetry": [13]
+    },
+    "src/experiment_control/_manager/lifecycle.py": {
+      "startup_sequence": [11]
+    },
+    "src/experiment_control/_manager/log_events.py": {
+      "_auto_reconnect_message": [15],
+      "_event_log_severity": [16],
+      "_watchdog_log_message": [13]
+    },
+    "src/experiment_control/_manager/process_logs.py": {
+      "_start_child_log_readers": [14]
+    },
+    "src/experiment_control/_manager/process_recovery.py": {
+      "_recent_source_logs_structured": [14]
+    },
+    "src/experiment_control/_manager/process_supervision.py": {
+      "_auto_reconnect_reset_if_healthy": [14],
+      "_auto_reconnect_should_attempt": [19],
+      "enforce_managed_process_heartbeat_timeout": [14]
+    },
+    "src/experiment_control/_tui/app.py": {
+      "_apply_snapshot": [18],
+      "_drain_pub_queue": [37],
+      "_ingest_manager_log_entry": [15],
+      "_pub_thread": [19],
+      "_refresh_selected_resource_chrome": [14],
+      "_render_device_inspector": [12],
+      "_render_devices_table": [21],
+      "_render_members_table": [28],
+      "_render_process_inspector": [15],
+      "_render_processes_table": [17],
+      "_render_resources_table": [16],
+      "action_member_primary": [27],
+      "action_member_set": [11],
+      "on_key": [15]
+    },
+    "src/experiment_control/adaptive/controller.py": {
+      "_parse_average_kwargs": [11],
+      "_parse_loss_config": [11],
+      "tell": [15]
+    },
+    "src/experiment_control/cli/run_stack.py": {
+      "_parse_command_journal": [18],
+      "_parse_manager_logging": [25],
+      "_parse_tui": [19],
+      "_wait_for_manager_ready": [11],
+      "main": [20]
+    },
+    "src/experiment_control/cli/sequence_plan.py": {
+      "_format_condition": [13],
+      "_format_wait_until": [15],
+      "_text_lines_for_step": [19],
+      "build_step": [19]
+    },
+    "src/experiment_control/client/transport.py": {
+      "request": [11]
+    },
+    "src/experiment_control/contracts/messages.py": {
+      "parse_chunk_sequence_range": [13]
+    },
+    "src/experiment_control/fastapi/app.py": {
+      "_fetch_instance_runtime_status": [14],
+      "_resolve_extra_ui_specs": [12],
+      "_workspace_filter_stream_message": [11],
+      "_workspace_handle_trace_ready_message": [13],
+      "get_stream_workspace_snapshot": [12],
+      "list_streams": [14],
+      "settings_view": [13],
+      "ws_raw_stream": [23],
+      "ws_stream_workspace": [13]
+    },
+    "src/experiment_control/fastapi/gateway.py": {
+      "_run": [48, 18]
+    },
+    "src/experiment_control/federation/config.py": {
+      "parse_federation_config": [18]
+    },
+    "src/experiment_control/federation/hub.py": {
+      "_apply_peer_metadata": [15],
+      "_relay_event": [14],
+      "_resolve_local_id": [11]
+    },
+    "src/experiment_control/manager.py": {
+      "_device_status_snapshot": [12],
+      "_pump_once": [11],
+      "connect_device": [11]
+    },
+    "src/experiment_control/manager_client.py": {
+      "call": [18]
+    },
+    "src/experiment_control/processes/hdf_writer.py": {
+      "_append_expected_context_id": [16],
+      "_capture_sequencer_yaml_snapshot": [11],
+      "_clear_buffered_for_disabled": [15],
+      "_collect_required_run_metadata": [18],
+      "_ensure_chunk_ready_reader": [12],
+      "_ensure_stream_dataset": [15],
+      "_finalize_strict_streams_locked": [14],
+      "_handle_device_config_locked": [26],
+      "_init_context_columns_from_spec": [12],
+      "_normalize_stream_expect_specs": [11],
+      "_rotate_file": [13],
+      "_rpc_hdf_devices_toggle": [15],
+      "_rpc_hdf_processes_toggle": [16],
+      "_rpc_hdf_rotate": [17],
+      "_rpc_hdf_writing_start": [15],
+      "_stop_writing_file": [11],
+      "_write_buffered_rows_batch": [14],
+      "_write_single_stream_buffer": [37],
+      "close": [18],
+      "run": [21]
+    },
+    "src/experiment_control/processes/state_machine_base.py": {
+      "_state_machine_graph_payload": [23],
+      "plan_state_path": [12]
+    },
+    "src/experiment_control/scan_plan.py": {
+      "generate_scan2d_records": [12]
+    },
+    "src/experiment_control/schemas/measurement.py": {
+      "_parse_profiles": [12],
+      "normalize_measurement_note_values": [14]
+    },
+    "src/experiment_control/schemas/stream.py": {
+      "stream_axis_from_json": [11],
+      "stream_calls_from_json": [15]
+    },
+    "src/experiment_control/sequencer/ast.py": {
+      "_parse_step": [53],
+      "iter_use_ids": [11],
+      "parse_sequence": [16]
+    },
+    "src/experiment_control/sequencer/condition_validation.py": {
+      "_iter_step_condition_diagnostics": [13],
+      "_validate_condition": [19]
+    },
+    "src/experiment_control/sequencer/eval.py": {
+      "_eval_expr": [44],
+      "_render_templates": [11],
+      "eval_condition": [17],
+      "eval_node": [42]
+    },
+    "src/experiment_control/sequencer/library.py": {
+      "_load_entries": [21]
+    },
+    "src/experiment_control/sequencer/ranges.py": {
+      "_generate_core": [21]
+    },
+    "src/experiment_control/sequencer/run_form.py": {
+      "_check_field": [17],
+      "validate_run_form": [22]
+    },
+    "src/experiment_control/sequencer/runtime.py": {
+      "_adaptive_should_stop": [15],
+      "_coerce_adaptive_param": [15],
+      "_collect_adaptive_repeat": [11],
+      "_collect_adaptive_step_ids": [13],
+      "_collect_assignments": [19],
+      "_collect_count_names": [14],
+      "_estimate_gen_count_only": [14],
+      "_execute_parallel_step": [16],
+      "_extract_from_result": [11],
+      "_next_step_above": [23],
+      "_next_terminal_unwind_step": [13],
+      "_progress_core": [13],
+      "_resolve_value": [15],
+      "_step_wait_until": [29],
+      "_trial_matches_adaptive_space": [12],
+      "_try_sample_analysis_output": [19],
+      "_walk_records": [13],
+      "_walk_remaining": [14],
+      "_walk_step": [20],
+      "run_parallel_branch": [18],
+      "start": [13],
+      "tick": [27]
+    },
+    "src/experiment_control/sequencer/source_info.py": {
+      "step_kind": [17],
+      "step_summary": [20]
+    },
+    "src/experiment_control/shm/shm_ring.py": {
+      "create": [11],
+      "write_batch": [12]
+    },
+    "src/experiment_control/utils/command_journal.py": {
+      "tail": [18]
+    },
+    "src/experiment_control/utils/process_lifecycle.py": {
+      "_list_process_commands_windows": [13]
+    },
+    "src/experiment_control/utils/trace_processing.py": {
+      "coerce_stream_values_array": [11]
+    },
+    "src/experiment_control/utils/value_coercion.py": {
+      "coerce_scalar": [12]
+    },
+    "src/experiment_control/validation/config.py": {
+      "_validate_process_references": [16]
+    }
+  }
+}
