@@ -156,6 +156,8 @@ class ReplyDoorbellTests(unittest.TestCase):
             original_drain_doorbell()
 
         router._drain_doorbell = tracked_drain_doorbell  # type: ignore[method-assign]
+        # No manager here: skip loading routing state at start.
+        router._load_manager_state = lambda **_kwargs: None  # type: ignore[method-assign]
 
         def delayed_worker_loop(worker: _DeviceWorker) -> None:
             task = worker._queue.get(timeout=1.0)

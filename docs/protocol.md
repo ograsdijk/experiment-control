@@ -350,6 +350,24 @@ Request:
 Response:
 - `{"ok": true, "result": {"routes": [...]}}`
 
+The DeviceRouter answers this on the public port but passes it to the manager,
+which stores the routes (with their order) and must know the `process_id`; the
+router then applies the manager's routes. `manager.interceptors.unregister`
+works the same way. Because the manager holds the routes, a DeviceRouter that
+the manager restarts gets them back (see `manager.router.state`).
+
+### `manager.router.state`
+Internal, used by the DeviceRouter at start, before it opens its public port.
+If it cannot load this state, it fails to start and the manager restarts it,
+rather than route commands without their interceptors.
+
+Request:
+- `{"type": "manager.router.state"}`
+
+Response:
+- `{"ok": true, "result": {"devices": [{"device_id": "hv", "state": "RUNNING", "rpc_endpoint": "tcp://..."}], "processes": [{"process_id": "interlock", "state": "RUNNING", "rpc_endpoint": "tcp://..."}], "interceptor_routes": [...]}}`
+- A driver's `rpc_endpoint` is `null` unless its process is `RUNNING`.
+
 ### `manager.interceptors.list`
 Request:
 - `{"type": "manager.interceptors.list"}`

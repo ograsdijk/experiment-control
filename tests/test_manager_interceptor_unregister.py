@@ -106,20 +106,29 @@ class ManagerInterceptorUnregisterTests(unittest.TestCase):
         ]
         router._route_lock = threading.Lock()
         router._route_cache = {("dev1", "set"): [router._routes[0]]}
-        router._events = []
-        router._publish_manager_event = lambda topic, payload: router._events.append(
-            (topic, payload)
-        )
+        router._device_rpc_timeout_ms = 1500
+        calls: list[dict] = []
+
+        class _Manager:
+            def call(self, payload, *, timeout_ms):
+                calls.append(payload)
+                return {"ok": True, "result": {"process_id": "interlock", "removed": True}}
+
+        router._manager = _Manager()
 
         resp = router._handle_command_interceptor(
             {"type": "manager.interceptors.unregister", "process_id": "interlock"}
         )
 
+        # The manager stores the routes (and announces the change); the router
+        # passes the request on and drops its own copy.
+        self.assertEqual(
+            calls, [{"type": "manager.interceptors.unregister", "process_id": "interlock"}]
+        )
         self.assertTrue(resp["ok"])
         self.assertTrue(resp["result"]["removed"])
         self.assertEqual([route.process_id for route in router._routes], ["guard"])
         self.assertEqual(router._route_cache, {})
-        self.assertEqual(router._events[-1][0], "manager.command_interceptor.routes_unregistered")
 
     def test_process_base_unregister_helper_calls_explicit_rpc(self) -> None:
         calls = []

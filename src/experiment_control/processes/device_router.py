@@ -1748,43 +1748,95 @@ class DeviceRouter(ManagedProcessBase):
     def _route_payloads(cls, routes: list[CommandInterceptorRoute]) -> list[Json]:
         return [cls._route_payload(r) for r in routes]
 
-    def _register_command_interceptor_routes(
-        self, process_id: str, routes_raw: Any, *, replace: bool
-    ) -> list[Json]:
-        if not isinstance(routes_raw, list):
+    @staticmethod
+    def _parse_route_payloads(
+        routes: Any, *, process_id: str | None = None
+    ) -> list[CommandInterceptorRoute]:
+        """Parse routes as the manager stores them, keeping its order numbers."""
+        if not isinstance(routes, list):
             raise TypeError("routes must be a list")
-        with self._route_lock:
-            if replace:
-                self._routes = [r for r in self._routes if r.process_id != process_id]
-                self._invalidate_route_cache()
-            seen: set[tuple[str, str, str]] = set()
-            added: list[Json] = []
-            for route in routes_raw:
-                if not isinstance(route, dict):
-                    raise TypeError("route must be an object")
-                device_id = str(route.get("device_id", "")).strip()
-                action = str(route.get("action", "")).strip()
-                if not device_id or not action:
-                    raise ValueError("route.device_id and route.action are required")
-                key = (process_id, device_id, action)
-                if key in seen:
-                    continue
-                seen.add(key)
-                self._route_order += 1
-                entry = CommandInterceptorRoute(
-                    process_id=process_id,
+        out: list[CommandInterceptorRoute] = []
+        for route in routes:
+            if not isinstance(route, dict):
+                raise TypeError("route must be an object")
+            route_process_id = str(route.get("process_id") or process_id or "").strip()
+            device_id = str(route.get("device_id", "")).strip()
+            action = str(route.get("action", "")).strip()
+            if not route_process_id or not device_id or not action:
+                raise ValueError("route.process_id, device_id and action are required")
+            out.append(
+                CommandInterceptorRoute(
+                    process_id=route_process_id,
                     device_id=device_id,
                     action=action,
-                    order=self._route_order,
+                    order=int(route["order"]),
                 )
-                self._routes.append(entry)
-                added.append(self._route_payload(entry))
+            )
+        return out
+
+    def _apply_interceptor_routes(
+        self, process_id: str, routes: Any, *, replace: bool
+    ) -> bool:
+        """Apply routes the manager has stored for ``process_id``.
+
+        The manager holds the authoritative route list (so a restarted router
+        can load it). Both the manager's reply to a registration and its
+        ``routes_updated`` event land here, so applying the same routes twice
+        must change nothing.
+        """
+        entries = self._parse_route_payloads(routes, process_id=process_id)
+        with self._route_lock:
+            before = list(self._routes)
+            kept = (
+                [r for r in self._routes if r.process_id != process_id]
+                if replace
+                else list(self._routes)
+            )
+            present = {(r.process_id, r.device_id, r.action, r.order) for r in kept}
+            for entry in entries:
+                key = (entry.process_id, entry.device_id, entry.action, entry.order)
+                if key not in present:
+                    kept.append(entry)
+                    present.add(key)
+            kept.sort(key=lambda r: r.order)
+            self._routes = kept
+            self._route_order = max([self._route_order, *(r.order for r in kept)])
+            changed = kept != before
+            if changed:
+                self._invalidate_route_cache()
+        return changed
+
+    def _replace_interceptor_routes(self, routes: Any) -> None:
+        """Replace every route with the manager's list (router start)."""
+        entries = sorted(self._parse_route_payloads(routes), key=lambda r: r.order)
+        with self._route_lock:
+            self._routes = entries
+            self._route_order = max([self._route_order, *(r.order for r in entries)])
             self._invalidate_route_cache()
-        self._publish_manager_event(
-            "manager.command_interceptor.routes_updated",
-            {"process_id": process_id, "routes": added, "replace": replace},
-        )
-        return added
+
+    def _forward_interceptor_request(self, req: Json, *, error_code: str) -> Json:
+        """Send a route registration change to the manager, which stores it."""
+        manager = self._manager
+        if manager is None:
+            return {
+                "ok": False,
+                "error": {"code": error_code, "message": "manager client not ready"},
+            }
+        try:
+            resp = manager.call(req, timeout_ms=self._device_rpc_timeout_ms)
+        except Exception as e:
+            resp = {"ok": False, "error": {"code": error_code, "message": str(e)}}
+        if not isinstance(resp, dict):
+            return {
+                "ok": False,
+                "error": {"code": error_code, "message": "manager did not answer"},
+            }
+        # The manager's reply carries the request_id of the router's own call;
+        # drop it so the caller's request_id is echoed (its client discards a
+        # reply with another id as stale).
+        resp = dict(resp)
+        resp.pop("request_id", None)
+        return resp
 
     def _drop_interceptor_routes_for_process(self, process_id: str) -> bool:
         """Drop all cached interceptor routes whose process_id matches.
@@ -1804,17 +1856,6 @@ class DeviceRouter(ManagedProcessBase):
             removed = len(self._routes) != before
             if removed:
                 self._invalidate_route_cache()
-            # Snapshot remaining routes inside the lock so the published event
-            # matches the manager-side shape (process_id, removed, routes).
-            routes_snapshot = self._route_payloads(self._routes)
-        self._publish_manager_event(
-            "manager.command_interceptor.routes_unregistered",
-            {
-                "process_id": process_id,
-                "removed": removed,
-                "routes": routes_snapshot,
-            },
-        )
         return removed
 
     @staticmethod
@@ -1862,23 +1903,32 @@ class DeviceRouter(ManagedProcessBase):
 
         if rtype == "manager.interceptors.register":
             process_id = str(req.get("process_id", ""))
-            routes_raw = req.get("routes", [])
             replace = bool(req.get("replace", False))
             if not process_id:
                 return {
                     "ok": False,
                     "error": {"code": "invalid_register", "message": "missing process_id"},
                 }
-            try:
-                routes = self._register_command_interceptor_routes(
-                    process_id, routes_raw, replace=replace
-                )
-            except Exception as e:
-                return {
-                    "ok": False,
-                    "error": {"code": "register_failed", "message": str(e)},
-                }
-            return {"ok": True, "result": {"routes": routes}}
+            resp = self._forward_interceptor_request(
+                {
+                    "type": rtype,
+                    "process_id": process_id,
+                    "routes": req.get("routes", []),
+                    "replace": replace,
+                },
+                error_code="register_failed",
+            )
+            if resp.get("ok"):
+                result = resp.get("result")
+                routes = result.get("routes", []) if isinstance(result, dict) else []
+                try:
+                    self._apply_interceptor_routes(process_id, routes, replace=replace)
+                except Exception as e:
+                    return {
+                        "ok": False,
+                        "error": {"code": "register_failed", "message": str(e)},
+                    }
+            return resp
 
         if rtype == "manager.interceptors.unregister":
             process_id = str(req.get("process_id", "")).strip()
@@ -1887,18 +1937,20 @@ class DeviceRouter(ManagedProcessBase):
                     "ok": False,
                     "error": {"code": "invalid_unregister", "message": "missing process_id"},
                 }
-            try:
-                removed = self._drop_interceptor_routes_for_process(process_id)
-            except Exception as e:
-                return {
-                    "ok": False,
-                    "error": {"code": "unregister_failed", "message": str(e)},
-                }
-            return {"ok": True, "result": {"process_id": process_id, "removed": removed}}
+            resp = self._forward_interceptor_request(
+                {"type": rtype, "process_id": process_id},
+                error_code="unregister_failed",
+            )
+            if resp.get("ok"):
+                self._drop_interceptor_routes_for_process(process_id)
+            return resp
 
         return {"ok": False, "error": {"code": "unknown_request"}}
 
     def _handle_manager_topic(self, topic: str, payload: Json) -> None:
+        if topic.startswith("manager.command_interceptor.routes_"):
+            self._handle_route_event(topic, payload)
+            return
         if topic == "manager.driver_registered":
             self._update_endpoint(payload, "device_id", "rpc_endpoint", self._device_endpoints)
             return
@@ -1914,6 +1966,69 @@ class DeviceRouter(ManagedProcessBase):
             process_id = self._update_state(payload, "process_id", self._process_states)
             if topic in {"manager.process.exited", "manager.process.failed", "manager.process.removed"}:
                 self._process_endpoints.pop(process_id, None)
+
+    def _handle_route_event(self, topic: str, payload: Json) -> None:
+        # The manager stores interceptor routes and announces every change,
+        # including ones the router did not make (a removed process).
+        process_id = str(payload.get("process_id", "")).strip()
+        if not process_id:
+            return
+        try:
+            if topic == "manager.command_interceptor.routes_updated":
+                self._apply_interceptor_routes(
+                    process_id,
+                    payload.get("routes", []),
+                    replace=bool(payload.get("replace", False)),
+                )
+            elif topic == "manager.command_interceptor.routes_unregistered":
+                self._drop_interceptor_routes_for_process(process_id)
+        except (TypeError, ValueError, KeyError):
+            return
+
+    def _load_manager_state(self, *, attempts: int = 3) -> None:
+        """Load what a restarted router would otherwise not know.
+
+        Driver and process endpoints reach the router as events, and interceptor
+        routes as registrations, so a router the manager restarts would start
+        with none: device commands would fail and no interceptor would run. Load
+        them from the manager before the public port opens; if that fails, the
+        router fails to start (and the manager restarts it) rather than route
+        commands without their interceptors.
+        """
+        manager = self._manager
+        if manager is None:
+            raise RuntimeError("manager client not initialized")
+        last: Any = None
+        for _ in range(max(1, attempts)):
+            try:
+                last = manager.call(
+                    {"type": "manager.router.state"},
+                    timeout_ms=self._device_rpc_timeout_ms,
+                )
+            except Exception as e:
+                last = e
+                continue
+            if isinstance(last, dict) and last.get("ok"):
+                break
+        else:
+            raise RuntimeError(f"could not load routing state from the manager: {last!r}")
+        result = last.get("result") if isinstance(last, dict) else None
+        if not isinstance(result, dict):
+            raise RuntimeError("manager.router.state returned no result")
+        self._apply_manager_state(result)
+
+    def _apply_manager_state(self, state: Json) -> None:
+        for item in state.get("devices") or []:
+            if isinstance(item, dict):
+                self._update_state(item, "device_id", self._device_states)
+                self._update_endpoint(item, "device_id", "rpc_endpoint", self._device_endpoints)
+        for item in state.get("processes") or []:
+            if isinstance(item, dict):
+                self._update_state(item, "process_id", self._process_states)
+                self._update_endpoint(
+                    item, "process_id", "rpc_endpoint", self._process_endpoints
+                )
+        self._replace_interceptor_routes(state.get("interceptor_routes") or [])
 
     @staticmethod
     def _update_endpoint(payload: Json, id_key: str, endpoint_key: str, endpoints: dict[str, str]) -> None:
@@ -2269,6 +2384,17 @@ class DeviceRouter(ManagedProcessBase):
         )
         self._advertise_process_rpc()
 
+        # Subscribe before loading the manager's state so changes made after
+        # the snapshot still arrive; applying one twice changes nothing.
+        sub = self._ctx.socket(zmq.SUB)
+        sub.setsockopt(zmq.LINGER, 0)
+        sub.setsockopt(zmq.SUBSCRIBE, b"manager.driver_")
+        sub.setsockopt(zmq.SUBSCRIBE, b"manager.process.")
+        sub.setsockopt(zmq.SUBSCRIBE, b"manager.command_interceptor.routes_")
+        sub.connect(self._manager_pub)
+        self._manager_sub = sub
+        self._load_manager_state()
+
         self._external_rpc = self._ctx.socket(zmq.ROUTER)
         self._external_rpc.setsockopt(zmq.LINGER, 0)
         try:
@@ -2276,13 +2402,6 @@ class DeviceRouter(ManagedProcessBase):
         except Exception as e:
             self._external_rpc.close(0)
             raise RuntimeError(f"Router bind failed for {self._external_rpc_bind}: {e}") from e
-
-        sub = self._ctx.socket(zmq.SUB)
-        sub.setsockopt(zmq.LINGER, 0)
-        sub.setsockopt(zmq.SUBSCRIBE, b"manager.driver_")
-        sub.setsockopt(zmq.SUBSCRIBE, b"manager.process.")
-        sub.connect(self._manager_pub)
-        self._manager_sub = sub
 
         # Doorbell PULL end (F2): bound before any worker is created (workers
         # are spawned lazily inside the loop below), so their PUSH connects
