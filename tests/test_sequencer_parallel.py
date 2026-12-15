@@ -418,6 +418,72 @@ steps:
         finally:
             harness.close()
 
+    def test_rejected_parallel_set_fails_the_branch(self) -> None:
+        spec = parse_sequence(
+            yaml.safe_load(
+                """
+version: 1
+steps:
+  - parallel:
+      do:
+        - set: {device: a, name: voltage, value: 5}
+"""
+            )
+        )
+        parallel = spec.steps[0]
+        operations = parallel_branch_operations(parallel.body[0], {})  # type: ignore[union-attr]
+
+        result = run_parallel_branch(
+            ParallelBranchPlan(index=0, operations=operations, env={}, path="branch[0]"),
+            call_device=lambda _device, _action, _params: {
+                "ok": False,
+                "error": {"code": "out_of_range", "message": "voltage out of range"},
+            },
+            call_process=None,
+        )
+
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "voltage out of range")
+
+    def test_rejected_set_in_repeat_branch_stops_the_run(self) -> None:
+        class _RejectSetHarness(_ParallelHarness):
+            def call_device(
+                self, device: str, action: str, params: dict[str, Any]
+            ) -> dict[str, Any]:
+                response = super().call_device(device, action, params)
+                if device == "a" and action == "set":
+                    return {"ok": False, "error": {"message": "rejected set"}}
+                return response
+
+        harness = _RejectSetHarness(delay_s=0.005)
+        try:
+            runtime = _runtime(
+                harness,
+                """
+version: 1
+steps:
+  - parallel:
+      do:
+        - repeat:
+            times: 3
+            do:
+              - set: {device: a, name: voltage, value: 5}
+        - call: {device: b, action: read}
+  - call: {device: c, action: after}
+""",
+            )
+            _run_to_terminal(runtime)
+            self.assertEqual(runtime.state, "ERROR")
+            error = str(runtime.status().get("error"))
+            self.assertIn("branch 0", error)
+            self.assertIn("iteration 1/3", error)
+            self.assertIn("rejected set", error)
+            a_calls = [call for call in harness.calls if call[0] == "a"]
+            self.assertEqual(len(a_calls), 1)
+            self.assertNotIn("c", [call[0] for call in harness.calls])
+        finally:
+            harness.close()
+
     def test_executor_caps_active_branches_at_eight(self) -> None:
         harness = _ParallelHarness(delay_s=0.02, max_workers=8)
         try:
