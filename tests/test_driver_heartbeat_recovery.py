@@ -5,6 +5,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import zmq
+
 from experiment_control._manager.driver_heartbeat_policy import (
     enforce_device_driver_heartbeat_timeout,
 )
@@ -277,6 +279,81 @@ class HeartbeatRecoveryTests(unittest.TestCase):
         self.assertEqual((handle.rpc_endpoint, handle.pub_endpoint), original_endpoints)
         manager._dispatch_auto_connect.assert_not_called()
         manager._sub.connect.assert_not_called()
+
+
+class DriverPubEndpointTests(unittest.TestCase):
+    """The telemetry SUB follows each driver to its new PUB port (F17)."""
+
+    @staticmethod
+    def _manager() -> Manager:
+        manager = object.__new__(Manager)
+        manager._sub = mock.Mock()
+        manager._driver_pub_connected = {}
+        manager._publish_manager_event = mock.Mock()
+        return manager
+
+    def test_first_registration_connects(self) -> None:
+        manager = self._manager()
+        Manager._connect_driver_pub(manager, "a", "tcp://127.0.0.1:7101")
+        manager._sub.connect.assert_called_once_with("tcp://127.0.0.1:7101")
+        manager._sub.disconnect.assert_not_called()
+        self.assertEqual(manager._driver_pub_connected, {"a": "tcp://127.0.0.1:7101"})
+
+    def test_restart_on_a_new_port_drops_the_old_endpoint(self) -> None:
+        manager = self._manager()
+        Manager._connect_driver_pub(manager, "a", "tcp://127.0.0.1:7101")
+        Manager._connect_driver_pub(manager, "a", "tcp://127.0.0.1:7102")
+        manager._sub.disconnect.assert_called_once_with("tcp://127.0.0.1:7101")
+        self.assertEqual(
+            manager._sub.connect.call_args_list,
+            [mock.call("tcp://127.0.0.1:7101"), mock.call("tcp://127.0.0.1:7102")],
+        )
+        self.assertEqual(manager._driver_pub_connected, {"a": "tcp://127.0.0.1:7102"})
+
+    def test_same_endpoint_again_is_not_connected_twice(self) -> None:
+        manager = self._manager()
+        Manager._connect_driver_pub(manager, "a", "tcp://127.0.0.1:7101")
+        Manager._connect_driver_pub(manager, "a", "tcp://127.0.0.1:7101")
+        manager._sub.connect.assert_called_once_with("tcp://127.0.0.1:7101")
+        manager._sub.disconnect.assert_not_called()
+
+    def test_port_reused_by_another_driver_is_not_connected_twice(self) -> None:
+        # Driver a stopped without registering again; driver b now binds a's
+        # old port. The SUB is still connected to it: connecting again would
+        # deliver b's telemetry twice.
+        manager = self._manager()
+        Manager._connect_driver_pub(manager, "a", "tcp://127.0.0.1:7101")
+        Manager._connect_driver_pub(manager, "b", "tcp://127.0.0.1:7101")
+        manager._sub.connect.assert_called_once_with("tcp://127.0.0.1:7101")
+        manager._sub.disconnect.assert_not_called()
+        self.assertEqual(manager._driver_pub_connected, {"b": "tcp://127.0.0.1:7101"})
+        # a's next registration, on a new port, must not drop b's endpoint.
+        Manager._connect_driver_pub(manager, "a", "tcp://127.0.0.1:7103")
+        manager._sub.disconnect.assert_not_called()
+        self.assertEqual(
+            manager._driver_pub_connected,
+            {"b": "tcp://127.0.0.1:7101", "a": "tcp://127.0.0.1:7103"},
+        )
+
+    def test_failed_disconnect_is_logged_and_still_connects(self) -> None:
+        manager = self._manager()
+        Manager._connect_driver_pub(manager, "a", "tcp://127.0.0.1:7101")
+        manager._sub.disconnect.side_effect = zmq.ZMQError(2, "not connected")
+        Manager._connect_driver_pub(manager, "a", "tcp://127.0.0.1:7102")
+        manager._sub.connect.assert_called_with("tcp://127.0.0.1:7102")
+        topic, payload = manager._publish_manager_event.call_args.args
+        self.assertEqual(topic, "manager.log")
+        self.assertEqual(payload["severity"], "warning")
+
+    def test_registration_uses_the_tracked_connect(self) -> None:
+        manager, handle = _registration_manager(registration_generation=2)
+        manager._driver_pub_connected = {"dev": "tcp://127.0.0.1:7101"}
+
+        Manager._handle_registry(manager)
+
+        self.assertEqual(handle.pub_endpoint, "tcp://127.0.0.1:7102")
+        manager._sub.disconnect.assert_called_once_with("tcp://127.0.0.1:7101")
+        manager._sub.connect.assert_called_once_with("tcp://127.0.0.1:7102")
 
 
 if __name__ == "__main__":
