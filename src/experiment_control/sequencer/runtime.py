@@ -493,6 +493,16 @@ def parallel_step_output_names(step: CallStep | SetStep) -> set[str]:
     return names
 
 
+def _raise_for_failed_response(response: dict[str, Any]) -> None:
+    """Raise with the response's error text when a branch request failed."""
+    if response.get("ok", False):
+        return
+    error = response.get("error")
+    if isinstance(error, dict):
+        error = error.get("message") or error.get("code") or error
+    raise RuntimeError(str(error or "request failed"))
+
+
 def run_parallel_branch(
     plan: ParallelBranchPlan,
     *,
@@ -526,6 +536,7 @@ def run_parallel_branch(
                         "set",
                         {"name": step.name, "value": value},
                     )
+                    _raise_for_failed_response(response)
                 else:
                     device = str(render_templates(step.device, env) or "").strip()
                     process = str(
@@ -544,11 +555,7 @@ def run_parallel_branch(
                     else:
                         response = call_device(device, action, params)
 
-                    if not response.get("ok", False):
-                        error = response.get("error")
-                        if isinstance(error, dict):
-                            error = error.get("message") or error.get("code") or error
-                        raise RuntimeError(str(error or "request failed"))
+                    _raise_for_failed_response(response)
                     if step.extract and step.assign:
                         raise ValueError("extract and assign are mutually exclusive")
                     if step.save_as:
