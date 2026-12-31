@@ -16,7 +16,7 @@ Locally, the selected jobs (python, ui, ...) run side by side and each step's
 output is printed when it ends; ``--serial`` runs them one after another with
 live output. In GitHub Actions each job is its own workflow job.
 
-Requires ``uv`` on PATH; UI steps also need official Node 24 (see AGENTS.md)
+Requires ``uv`` on PATH; UI steps also need official Node 26 (see AGENTS.md)
 and PowerShell 7 (``pwsh``).
 """
 

@@ -64,7 +64,7 @@ npm run typecheck   # tsc --noEmit (clean; do not introduce new errors)
 npm run build       # tsc --noEmit && vite build && compress-dist
 ```
 
-Build the packaged UI with an **official Node 24** build (active LTS; pinned in `web/react_ui/.nvmrc`, which CI also reads), e.g. via nvm/fnm/volta or nodejs.org. CI's `ui_validate` rebuilds `_ui_dist` and requires it to match byte for byte, including the `.gz` files, and deflate output depends on the zlib Node uses. Official Node 20 and 24 builds (bundled zlib 1.3.x) produce identical `.gz`; Homebrew's `node` links the macOS system zlib (1.2.12) and does not, whatever its version. `build_packaged_ui.ps1` refuses to run on another Node major; `npm test`/`npm run build` work on any version.
+Build the packaged UI with an **official Node 26** build (active LTS; pinned in `web/react_ui/.nvmrc`, which CI also reads), e.g. via nvm/fnm/volta or nodejs.org. CI's `ui_validate` rebuilds `_ui_dist` and requires it to match byte for byte, including the `.gz` files, and deflate output depends on the zlib Node uses. Its zlib compresses differently from Node 24 and older, so those cannot build it. Neither can Homebrew's `node`, whatever its version: it links the macOS system zlib (1.2.12). `build_packaged_ui.ps1` refuses to run on another Node major; `npm run build` works on any version, `npm test` on Node 22.4 or newer.
 
 ### Deploy model (read before changing the UI)
 
