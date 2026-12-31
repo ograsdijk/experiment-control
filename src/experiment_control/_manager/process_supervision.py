@@ -577,6 +577,8 @@ def build_driver_cmd(manager: Any, spec: Any) -> list[str]:
         json.dumps(spec.device_init_kwargs),
         "--telemetry-period-s",
         str(spec.telemetry_period_s),
+        "--telemetry-after-json",
+        json.dumps(spec.telemetry_after),
         "--heartbeat-period-s",
         str(spec.heartbeat_period_s),
         "--command-poll-period-s",

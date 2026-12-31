@@ -101,6 +101,7 @@ class DeviceSpec:
     auto_reconnect: AutoReconnectSpec = field(default_factory=AutoReconnectSpec)
     config_yaml_text: str | None = None
     telemetry_period_s: float = 1.0
+    telemetry_after: list[str] = field(default_factory=list)
     heartbeat_period_s: float = 1.0
     command_poll_period_s: float = 0.01
     driver_heartbeat_hard_timeout_s: float | None = None

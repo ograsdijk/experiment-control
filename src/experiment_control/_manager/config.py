@@ -98,6 +98,16 @@ def _coerce_stream_metadata(raw: object) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _coerce_telemetry_after(raw: object) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(
+        isinstance(item, str) and item.strip() for item in raw
+    ):
+        raise ConfigError("telemetry_after", "must be a list of action names")
+    return [item.strip() for item in raw]
+
+
 def _coerce_connect_check(raw: object) -> ConnectCheckSpec:
     if raw is None:
         return ConnectCheckSpec()
@@ -282,6 +292,7 @@ def device_spec_from_yaml(path: str | Path) -> DeviceSpec:
         connect_check = _coerce_connect_check(raw_obj.get("connect_check"))
         auto_reconnect = _coerce_auto_reconnect(raw_obj.get("auto_reconnect"))
         telemetry_period_s = float(raw_obj.get("telemetry_period_s", 1.0))
+        telemetry_after = _coerce_telemetry_after(raw_obj.get("telemetry_after"))
         heartbeat_period_s = float(raw_obj.get("heartbeat_period_s", 1.0))
         command_poll_period_s = float(raw_obj.get("command_poll_period_s", 0.01))
         hard_timeout_raw = raw_obj.get("driver_heartbeat_hard_timeout_s")
@@ -333,6 +344,7 @@ def device_spec_from_yaml(path: str | Path) -> DeviceSpec:
         config_yaml_text=yaml_text,
         config_path=config_path,
         telemetry_period_s=telemetry_period_s,
+        telemetry_after=telemetry_after,
         heartbeat_period_s=heartbeat_period_s,
         command_poll_period_s=command_poll_period_s,
         driver_heartbeat_hard_timeout_s=driver_heartbeat_hard_timeout_s,

@@ -60,6 +60,9 @@ from ..utils.value_coercion import coerce_scalar
 # request and well below what a malicious / misbehaving client could
 # use to wedge the driver loop on a giant recv allocation.
 _DRIVER_RPC_MAX_MSG_BYTES = 1 * 1024 * 1024
+# Wait between a `telemetry_after` command and the read it triggers. Lets a
+# command that follows directly (e.g. a power that tracks a frequency) go first.
+_TELEMETRY_AFTER_DELAY_S = 0.05
 
 
 def _coerce_finite_simple_value(value: Any, kind: str) -> Any:
@@ -130,6 +133,7 @@ class DeviceRunner:
         stream_calls: list[StreamCall] | None = None,
         run_meta_calls: list[RunMetaCall] | None = None,
         telemetry_period_s: float = 1.0,
+        telemetry_after: list[str] | None = None,
         heartbeat_period_s: float = 1.0,
         command_poll_period_s: float = 0.01,
         register_timeout_ms: int = 2000,
@@ -160,6 +164,10 @@ class DeviceRunner:
         self._stream_calls = list(stream_calls or [])
         self._run_meta_calls = list(run_meta_calls or [])
         self.telemetry_period_s = telemetry_period_s
+        self._telemetry_after = frozenset(telemetry_after or ())
+        for name in sorted(self._telemetry_after):
+            if not callable(getattr(self._device, name, None)):
+                raise ValueError(f"telemetry_after: {name!r} is not a device method")
         self.heartbeat_period_s = heartbeat_period_s
         self.command_poll_period_s = command_poll_period_s
         self._register_timeout_ms = int(register_timeout_ms)
@@ -326,6 +334,7 @@ class DeviceRunner:
                             resp = self._handle_rpc_request(req_raw)
                         finally:
                             self._end_operation()
+                        next_tel = self._telemetry_due_after(action, next_tel)
                     self._send_rpc_reply(
                         resp,
                         action=req_raw.get("action") if isinstance(req_raw, dict) else None,
@@ -1314,6 +1323,16 @@ class DeviceRunner:
 
         topic = f"{self.device_id}/heartbeat".encode()
         self.pub.send_multipart([topic, json.dumps(payload).encode()])
+
+    def _telemetry_due_after(self, action: str, next_tel: float) -> float:
+        """When telemetry is next due, given that `action` has just run.
+
+        An action listed in `telemetry_after` brings the next read forward, so
+        its effect is published without a short `telemetry_period_s`.
+        """
+        if action not in self._telemetry_after:
+            return next_tel
+        return min(next_tel, time.monotonic() + _TELEMETRY_AFTER_DELAY_S)
 
     def _publish_telemetry(self) -> None:
         if self._device_state == DeviceState.DISCONNECTED:
