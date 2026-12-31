@@ -16,6 +16,28 @@ Both findings have already informed code changes:
 - `snapshot_readout` was added to measure workspace snapshot response cost for cached trace payloads and compare sanitize/decimation ordering.
 - `stream_buffer` was added to compare HDF stream-buffer assembly strategies for large shared-memory-backed stream batches.
 
+## Running backend, end to end (2026-12-31)
+
+Simulated `examples/performance_test` stack at 1a7871e on the dev PC, with sequencer, HDF writer recording,
+stream analysis and gateway, no browser. "Lab" is 17 devices at 1 Hz plus one 6 x 4096 trace at 16 Hz.
+
+| | Lab | `heavy` preset |
+|---|---:|---:|
+| CPU, all processes (100% = one core) | 26% | 45% |
+| RPC round trip, median | 0.8-0.9 ms | 0.7-0.9 ms |
+
+Sequencer time per loop (100 loops, recording, one run each):
+
+| Loop | 5 ms recheck only | Worker threads wake the poll |
+|---|---:|---:|
+| `set_context`, one stream | 13.2 ms | 2.6 ms |
+| `parallel` with two device calls | 12.0 ms | 1.1 ms |
+| `set_context` + two device calls | 12.5 ms | 3.7 ms |
+
+Worker threads could not wake the sequencer's poll, so these steps waited for the 5 ms recheck, which Windows
+rounds up to a 15.6 ms timer tick. `PollWakeup` now ends the poll when a call finishes; the recheck stays as a
+fallback. A sampling profile of `heavy` showed no other hot spot.
+
 ## Fresh JSON encoder comparison
 
 Run on 2026-06-08 with `uv run python -m bench.run_microbench --no-alloc --bench json_dumps`.

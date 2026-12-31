@@ -8,6 +8,8 @@ from pathlib import Path
 from unittest import mock
 import unittest
 
+import zmq
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
@@ -16,6 +18,7 @@ if str(SRC) not in sys.path:
 from experiment_control.sequencer.ast import SequenceSpec, SetContextStep
 from experiment_control.sequencer.runtime import SequencerRuntime
 from experiment_control.sequencer.sequencer import SequencerProcess
+from experiment_control.utils.zmq_wakeup import PollWakeup
 
 
 def _build_runtime(
@@ -488,6 +491,8 @@ class SequencerProcessSetContextDispatchTests(unittest.TestCase):
 
     def _process_with_executor(self) -> SequencerProcess:
         process = object.__new__(SequencerProcess)
+        process._wakeup = PollWakeup(zmq.Context.instance())  # type: ignore[attr-defined]
+        self.addCleanup(process._wakeup.close)  # type: ignore[attr-defined]
         process._context_executor = ThreadPoolExecutor(  # type: ignore[attr-defined]
             max_workers=8, thread_name_prefix="test-set-context"
         )
