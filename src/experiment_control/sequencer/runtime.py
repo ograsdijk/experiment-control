@@ -68,6 +68,12 @@ _MIN_WAIT_EVERY_S = 0.005
 _ADAPTIVE_OBSERVE_POLL_S = 0.02
 _PARALLEL_POLL_S = 0.005
 
+# A pending `set_context` is acknowledged on pool threads, which don't wake
+# the outer loop's poll. Without this bound every shot of a scan waited for an
+# unrelated message or the full 50ms ceiling. On Windows the poll timeout is
+# rounded up to the ~15.6ms system timer, so the real recheck is ~15ms there.
+_SET_CONTEXT_POLL_S = 0.005
+
 
 @dataclass
 class _Frame:
@@ -1616,11 +1622,12 @@ class SequencerRuntime:
         than the fixed poll ceiling, using the ceiling as the poll timeout would
         quantize that deadline onto the poll cadence (F15). Report the earliest
         of any pending `_sleep_until` deadline, `_wait_state` deadline (next
-        sample, `timeout_s`, or `stable_for_s`), or `_adaptive_observe_state`
-        recheck time, clamped to `[floor_ms, ceiling_ms]`, so the caller can
+        sample, `timeout_s`, or `stable_for_s`), `_adaptive_observe_state`
+        recheck time, or the short recheck of a pending parallel or
+        `set_context` step, clamped to `[floor_ms, ceiling_ms]`, so the caller can
         wake up exactly when needed instead of waiting out the full ceiling.
 
-        When nothing is pending (no active sleep/wait/adaptive-observe),
+        When nothing is pending (none of the above),
         returns `ceiling_ms` unchanged so RPC responsiveness for
         pause/stop/status doesn't regress.
 
@@ -1647,6 +1654,8 @@ class SequencerRuntime:
             deadlines.append(aos.next_check_t)
         if self._parallel_state is not None:
             deadlines.append(time.monotonic() + _PARALLEL_POLL_S)
+        if self._set_context_state is not None:
+            deadlines.append(time.monotonic() + _SET_CONTEXT_POLL_S)
         if not deadlines:
             return ceiling_ms
         remaining_s = min(deadlines) - time.monotonic()

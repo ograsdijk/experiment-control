@@ -24,6 +24,7 @@ time.monotonic.
 import sys
 import time
 import unittest
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,6 +127,17 @@ class NextPollTimeoutUnitTests(unittest.TestCase):
         self.assertLess(timeout_ms, 50)
         self.assertGreaterEqual(timeout_ms, 1)
 
+    def test_pending_set_context_is_rechecked_within_5_ms(self) -> None:
+        # Its acks arrive on pool threads and never wake the outer poll.
+        runtime = _build_runtime()
+        runtime._state = "RUNNING"  # noqa: SLF001
+        runtime._set_context_state = object()  # noqa: SLF001
+        timeout_ms = runtime.next_poll_timeout_ms(ceiling_ms=50)
+        self.assertGreaterEqual(timeout_ms, 1)
+        self.assertLessEqual(timeout_ms, 5)
+        runtime._set_context_state = None  # noqa: SLF001
+        self.assertEqual(runtime.next_poll_timeout_ms(ceiling_ms=50), 50)
+
     def test_earliest_of_sleep_and_wait_deadlines_is_used(self) -> None:
         from experiment_control.sequencer.runtime import _WaitState
 
@@ -178,6 +190,52 @@ class SleepStepTimingTests(unittest.TestCase):
         # well clear of the old fixed-poll floor.
         self.assertLess(elapsed, 0.04)
         self.assertGreaterEqual(elapsed, 0.003)
+
+
+class SetContextStepTimingTests(unittest.TestCase):
+    """A set_context step should end soon after its acks, not at the 50ms ceiling."""
+
+    def test_set_context_steps_do_not_wait_out_the_ceiling(self) -> None:
+        steps = 10
+        with ThreadPoolExecutor(max_workers=1) as pool:
+
+            def begin(_streams: object, _ctx_id: int, _fields: object) -> Future[None]:
+                return pool.submit(time.sleep, 0.002)
+
+            def poll(ack: Future[None], _now: float) -> tuple[bool, str | None]:
+                return ack.done(), None
+
+            runtime = SequencerRuntime(
+                call_device=lambda *_a: {"ok": True, "result": None},
+                get_telemetry=lambda *_a: None,
+                set_stream_context=lambda *_a, **_k: None,
+                begin_set_context=begin,
+                poll_set_context=poll,
+            )
+            set_context = {
+                "set_context": {
+                    "streams": [{"device": "dev", "stream": "wave"}],
+                    "fields": {"x": 1},
+                }
+            }
+            runtime.load(
+                parse_sequence(
+                    {
+                        "version": 1,
+                        "steps": [{"repeat": {"times": steps, "do": [set_context]}}],
+                    }
+                )
+            )
+            runtime.start()
+            runtime.tick()
+            start = time.monotonic()
+            _drive(runtime, budget_s=5.0)
+            elapsed = time.monotonic() - start
+
+        self.assertEqual(runtime.state, "STOPPED")
+        # At the 50ms ceiling this takes at least 500ms. The margin allows for
+        # ~15ms timer steps and a loaded machine.
+        self.assertLess(elapsed, 0.35)
 
 
 class WaitUntilSamplingTimingTests(unittest.TestCase):
