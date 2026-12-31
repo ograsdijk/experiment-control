@@ -35,6 +35,11 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
 
     p.add_argument("--telemetry-period-s", type=float, default=1.0)
+    p.add_argument(
+        "--telemetry-after-json",
+        default="[]",
+        help="JSON list of actions that trigger an extra telemetry read",
+    )
     p.add_argument("--heartbeat-period-s", type=float, default=1.0)
     p.add_argument("--command-poll-period-s", type=float, default=0.01)
     p.add_argument("--register-timeout-ms", type=int, default=2000)
@@ -141,6 +146,7 @@ def main(argv: list[str] | None = None) -> None:
             stream_calls=stream_calls,
             run_meta_calls=run_meta_calls,
             telemetry_period_s=ns.telemetry_period_s,
+            telemetry_after=json.loads(ns.telemetry_after_json),
             heartbeat_period_s=ns.heartbeat_period_s,
             command_poll_period_s=ns.command_poll_period_s,
             register_timeout_ms=ns.register_timeout_ms,

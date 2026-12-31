@@ -331,9 +331,18 @@ telemetry_calls: []     # empty list disables defaults
 stream_calls: []        # empty list disables defaults
 
 telemetry_period_s: 1.0
+telemetry_after: []     # e.g. [set_frequency]; see below
 heartbeat_period_s: 1.0
 command_poll_period_s: 0.01
 ```
+
+`telemetry_after` lists actions that bring the next telemetry read forward: it
+runs 50 ms after the command, then the normal period continues from there. Use it
+when a process waits for the readback of a setting. It avoids a short
+`telemetry_period_s`, which would publish and record at the fast rate all the time.
+The read covers all of the device's `telemetry_calls`, and a command that arrives
+during it waits, so list only actions that need it. An unknown action name stops
+the driver at start.
 
 ### Stream call schema (example)
 ```yaml
