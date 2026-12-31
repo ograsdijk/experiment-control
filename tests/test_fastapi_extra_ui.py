@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 from pathlib import Path
@@ -45,6 +46,27 @@ def test_resolve_extra_ui_specs_accepts_valid_entries(
     assert specs[0].slug == "rc-microwave-control"
     assert specs[0].label == "RC Microwave Control"
     assert specs[0].href == "/instance-ui/rc-microwave-control/"
+
+
+@pytest.mark.parametrize(("value", "expected"), [(True, True), (False, False), ("yes", False)])
+def test_extra_ui_menu_flag_reaches_the_ui(
+    fastapi_app_module,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    value: object,
+    expected: bool,
+) -> None:
+    monkeypatch.setenv(
+        "EXPERIMENT_CONTROL_EXTRA_UI_JSON",
+        json.dumps([{"slug": "x", "dist": str(_dist(tmp_path)), "menu": value}]),
+    )
+    monkeypatch.setattr(
+        fastapi_app_module, "_EXTRA_UI_SPECS", fastapi_app_module._resolve_extra_ui_specs()
+    )
+
+    items = asyncio.run(fastapi_app_module.ui_extra())["result"]["items"]
+
+    assert [item["menu"] for item in items] == [expected]
 
 
 def test_resolve_extra_ui_specs_rejects_invalid_slug(

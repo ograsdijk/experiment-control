@@ -1399,17 +1399,26 @@ OP_PARAM_SCHEMAS: dict[str, list[Json]] = {
     "trace.crop": [
         {"name": "start_idx", "kind": "integer", "required": False, "default": 0},
         {"name": "stop_idx", "kind": "integer", "required": False},
+        {"name": "start_s", "kind": "number", "required": False},
+        {"name": "stop_s", "kind": "number", "required": False},
     ],
     "trace.window_mean": [
-        {"name": "start_idx", "kind": "integer", "required": True},
-        {"name": "stop_idx", "kind": "integer", "required": True},
+        {"name": "start_idx", "kind": "integer", "required": False},
+        {"name": "stop_idx", "kind": "integer", "required": False},
+        {"name": "start_s", "kind": "number", "required": False},
+        {"name": "stop_s", "kind": "number", "required": False},
     ],
     "trace.scale": [
         {"name": "factor", "kind": "number", "required": False, "default": 1.0},
     ],
     "trace.subtract_background": [
-        {"name": "bg_start_idx", "kind": "integer", "required": True},
-        {"name": "bg_stop_idx", "kind": "integer", "required": True},
+        {"name": "bg_start_idx", "kind": "integer", "required": False},
+        {"name": "bg_stop_idx", "kind": "integer", "required": False},
+        {"name": "bg_start_s", "kind": "number", "required": False},
+        {"name": "bg_stop_s", "kind": "number", "required": False},
+    ],
+    "trace.integrate": [
+        {"name": "sample_period_s", "kind": "number", "required": False},
     ],
     "fit.curve_1d": [
         {
@@ -1722,6 +1731,77 @@ def _reduce_trace_channels(
     return np.asarray(reduced, dtype=np.float64).reshape(-1), channel_count, selected
 
 
+# Window bounds in seconds from the first sample of the node's input, and the
+# sample index each one stands for at the stream's current sample rate.
+_TIME_WINDOW_PARAMS = {
+    "start_s": "start_idx",
+    "stop_s": "stop_idx",
+    "bg_start_s": "bg_start_idx",
+    "bg_stop_s": "bg_stop_idx",
+}
+_SAMPLE_PERIOD_PARAM = "sample_period_s"
+_TIME_PARAM_OPS = {
+    "trace.crop",
+    "trace.window_mean",
+    "trace.subtract_background",
+    "trace.integrate",
+}
+
+
+def _uses_sample_period(params: Json) -> bool:
+    return _SAMPLE_PERIOD_PARAM in params or not _TIME_WINDOW_PARAMS.keys().isdisjoint(
+        params
+    )
+
+
+def _axis_sample_period_s(axis: ResolvedStreamAxis) -> float | None:
+    """Seconds per sample, or None while the stream's time axis is unknown."""
+    if axis.source in {"identity", "unresolved"} or axis.units != "s":
+        return None
+    return axis.increment if axis.increment > 0 else None
+
+
+def _time_windows_to_indices(params: Json, period_s: float) -> Json:
+    out = dict(params)
+    for time_key, index_key in _TIME_WINDOW_PARAMS.items():
+        if time_key in out:
+            out[index_key] = math.floor(float(out.pop(time_key)) / period_s + 0.5)
+    return out
+
+
+def _validate_time_params(node: NodeSpec) -> None:
+    present = [key for key in _TIME_WINDOW_PARAMS if key in node.params]
+    for key in present:
+        value = _normalize_float(node.params[key])
+        if value is None or value < 0:
+            raise ValueError(f"node {node.node_id!r} {key} must be a number >= 0")
+    if present and any(key in node.params for key in _TIME_WINDOW_PARAMS.values()):
+        raise ValueError(
+            f"node {node.node_id!r} mixes window bounds in seconds and in samples"
+        )
+    if _SAMPLE_PERIOD_PARAM in node.params:
+        period = _normalize_float(node.params[_SAMPLE_PERIOD_PARAM])
+        if period is None or period <= 0:
+            raise ValueError(f"node {node.node_id!r} sample_period_s must be > 0")
+
+
+def _validate_time_params_input(node: NodeSpec, nodes: dict[str, NodeSpec]) -> None:
+    """Seconds need the stream's own sample spacing, which decimating changes."""
+    pending = list(node.inputs.values())
+    seen: set[str] = set()
+    while pending:
+        source = nodes.get(pending.pop())
+        if source is None or source.node_id in seen:
+            continue
+        seen.add(source.node_id)
+        if source.op == "trace.decimate":
+            raise ValueError(
+                f"node {node.node_id!r} uses seconds after {source.node_id!r} "
+                "(trace.decimate), which changes the sample spacing"
+            )
+        pending.extend(source.inputs.values())
+
+
 def execute_trace_crop(trace_raw: Any, params: Json) -> np.ndarray | None:
     trace = _coerce_trace(trace_raw)
     if trace is None:
@@ -1825,11 +1905,39 @@ def execute_trace_subtract_background(
     return trace - bg
 
 
-def execute_trace_integrate(trace_raw: Any) -> float | None:
+def execute_trace_integrate(trace_raw: Any, *, scale: float = 1.0) -> float | None:
+    """Sum of the samples, times `scale`.
+
+    With the param `sample_period_s`, `scale` is the actual sample period over
+    that one: the result is the sum a trace sampled at `sample_period_s` would
+    give, so thresholds on it hold at any sample rate.
+    """
     trace = _coerce_trace(trace_raw)
     if trace is None:
         return None
-    return float(np.sum(trace, dtype=np.float64))
+    return float(np.sum(trace, dtype=np.float64)) * scale
+
+
+def _execute_trace_window_op(
+    node: NodeSpec, trace: Any, axis: ResolvedStreamAxis
+) -> np.ndarray | float | None:
+    """The ops that can take seconds. While the sample period is unknown those
+    give no result, rather than one from the wrong part of the trace."""
+    params = node.params
+    scale = 1.0
+    if _uses_sample_period(params):
+        period_s = _axis_sample_period_s(axis)
+        if period_s is None:
+            return None
+        params = _time_windows_to_indices(params, period_s)
+        scale = period_s / float(params.get(_SAMPLE_PERIOD_PARAM, period_s))
+    if node.op == "trace.crop":
+        return execute_trace_crop(trace, params)
+    if node.op == "trace.window_mean":
+        return execute_trace_window_mean(trace, params)
+    if node.op == "trace.subtract_background":
+        return execute_trace_subtract_background(trace, params)
+    return execute_trace_integrate(trace, scale=scale)
 
 
 def _decimate_trace_stride(points: np.ndarray, *, target_points: int) -> np.ndarray:
@@ -2519,6 +2627,8 @@ def _validate_compiled_node(
 ) -> None:
     sig = _node_signature(node.op)
     _validate_node_input_contract(node=node, sig=sig, out_type=out_type)
+    if node.op in _TIME_PARAM_OPS:
+        _validate_time_params(node)
     _validate_node_op_params(node=node, source_stream_nodes=source_stream_nodes)
     out_type[node.node_id] = sig.output_type
 
@@ -2675,6 +2785,12 @@ def _validate_node_trace_window_mean(
     source_stream_nodes: list[str],
 ) -> None:
     del source_stream_nodes
+    if "start_s" in node.params or "stop_s" in node.params:
+        # Any sample period orders the two bounds the same way.
+        _ = _validate_trace_window_mean_params(
+            _time_windows_to_indices(node.params, 1e-12)
+        )
+        return
     _ = _validate_trace_window_mean_params(node.params)
 
 
@@ -2925,6 +3041,8 @@ def compile_workspace_graph(config: Json) -> CompiledWorkspace:
             out_type=out_type,
             source_stream_nodes=source_stream_nodes,
         )
+        if _uses_sample_period(node.params) and node.op in _TIME_PARAM_OPS:
+            _validate_time_params_input(node, nodes)
 
     if not source_stream_nodes:
         raise ValueError("graph must contain at least one source stream node")
@@ -4528,6 +4646,13 @@ class StreamAnalysisProcess(ManagedProcessBase):
                 workspace.node_state[node_id] = block_state
             values[node_id] = block_state.update(src)
             return True, None
+        if op in _TIME_PARAM_OPS:
+            values[node_id] = _execute_trace_window_op(
+                node,
+                values.get(node.inputs["trace"]),
+                self._workspace_x_axis(workspace),
+            )
+            return True, None
         return self._execute_workspace_node_trace_unary_ops(
             node=node,
             node_id=node_id,
@@ -4546,25 +4671,13 @@ class StreamAnalysisProcess(ManagedProcessBase):
         if op == "trace.decimate":
             values[node_id] = execute_trace_decimate(src, node.params)
             return True, None
-        if op == "trace.crop":
-            values[node_id] = execute_trace_crop(src, node.params)
-            return True, None
         if op == "trace.gate":
             values[node_id] = execute_trace_gate(
                 src, gate_open=_workspace_node_gate_open(node, values)
             )
             return True, None
-        if op == "trace.window_mean":
-            values[node_id] = execute_trace_window_mean(src, node.params)
-            return True, None
         if op == "trace.scale":
             values[node_id] = execute_trace_scale(src, node.params)
-            return True, None
-        if op == "trace.subtract_background":
-            values[node_id] = execute_trace_subtract_background(src, node.params)
-            return True, None
-        if op == "trace.integrate":
-            values[node_id] = execute_trace_integrate(src)
             return True, None
         return False, None
 
@@ -4659,6 +4772,15 @@ class StreamAnalysisProcess(ManagedProcessBase):
             resolved = resolved_by_key.get(workspace.compiled.stream_key)
             if resolved is not None:
                 workspace.x_axis = resolved
+
+    def _stream_axis_refresh_period_s(self) -> float:
+        """Sooner while an axis is unresolved: windows in seconds give no
+        results until it is, e.g. while a digitizer restarts."""
+        waiting = any(
+            workspace.x_axis.source == "unresolved"
+            for workspace in self._workspaces.values()
+        )
+        return min(5.0, self._stream_axis_refresh_s) if waiting else self._stream_axis_refresh_s
 
     def _workspace_x_axis(self, workspace: WorkspaceRuntime) -> ResolvedStreamAxis:
         """The sample axis a fit against ``__sample_index__`` should use.
@@ -6234,10 +6356,10 @@ class StreamAnalysisProcess(ManagedProcessBase):
                     self._drain_sub()
                 now = time.monotonic()
                 if now >= self._stream_axis_next_refresh:
-                    self._stream_axis_next_refresh = (
-                        now + self._stream_axis_refresh_s
-                    )
                     self._refresh_active_stream_axes()
+                    self._stream_axis_next_refresh = (
+                        now + self._stream_axis_refresh_period_s()
+                    )
         finally:
             self.close()
 

@@ -264,6 +264,7 @@ class ExtraUiSpec:
     slug: str
     label: str
     dist: Path
+    menu: bool = False  # also gets a header button that opens it in a panel
 
     @property
     def href(self) -> str:
@@ -1143,7 +1144,9 @@ def _resolve_extra_ui_specs() -> list[ExtraUiSpec]:
                 f"{str(dist)!r}.\n"
             )
             continue
-        specs.append(ExtraUiSpec(slug=slug, label=label, dist=dist))
+        specs.append(
+            ExtraUiSpec(slug=slug, label=label, dist=dist, menu=item.get("menu") is True)
+        )
         seen_slugs.add(slug)
     return specs
 
@@ -1286,7 +1289,12 @@ async def ui_extra() -> dict[str, Any]:
         "ok": True,
         "result": {
             "items": [
-                {"slug": spec.slug, "label": spec.label, "href": spec.href}
+                {
+                    "slug": spec.slug,
+                    "label": spec.label,
+                    "href": spec.href,
+                    "menu": spec.menu,
+                }
                 for spec in _EXTRA_UI_SPECS
             ]
         },

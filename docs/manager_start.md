@@ -382,6 +382,23 @@ Notes:
   - optional `manager.run_metadata` topic events are also ingested by HDF writer
     if another process publishes them.
 
+### Settings of one PC (`local_overrides`)
+
+`local_overrides: .state/scope.yaml` names an optional file, kept out of version
+control, with this PC's choice for some settings of the device. It can only
+change values the YAML already has, and streams' `shape` and `ring_slots`:
+
+```yaml
+init_kwargs: {sample_rate_hz: 1000000.0, samples_per_record: 40960}
+streams: {waveforms: {shape: [6, 40960], ring_slots: 512}}
+```
+
+The path is relative to the working directory, like `driver.file`. The file is
+read together with the YAML: at start, and on a driver restart with
+`reload_config: true`. An invalid file is an error, not ignored. HDF files record
+the config with the overrides applied. A stream's shared memory is about
+`ring_slots` (default 1024) times the size of one frame.
+
 Runtime override RPCs (manager-side, no YAML edit/restart):
 - `device.metadata.get`
 - `device.metadata.set` (`mode: merge|replace`)

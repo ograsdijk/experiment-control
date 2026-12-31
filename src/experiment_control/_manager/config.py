@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .local_overrides import apply_local_overrides
 from .models import AutoReconnectSpec, ConnectCheckSpec, DeviceSpec, ProcessSpec, RestartPolicy
 from .process_spec import process_spec_kwargs_from_yaml
 from ..schemas.run_meta import run_meta_calls_from_json
@@ -238,7 +239,9 @@ def device_spec_from_yaml(path: str | Path) -> DeviceSpec:
     config_path = Path(path).expanduser().resolve()
     raw, yaml_text = load_yaml_file(config_path, return_text=True)
     try:
-        raw_obj = require_dict(raw, path=[])
+        raw_obj, yaml_text = apply_local_overrides(
+            require_dict(raw, path=[]), yaml_text
+        )
         device_id = require_str(raw_obj.get("device_id"), path=["device_id"])
         driver = require_dict(raw_obj.get("driver"), path=["driver"])
         driver_file = driver.get("file")

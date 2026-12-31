@@ -163,7 +163,7 @@ export const STREAM_DAG_OPS: Record<StreamDagOpId, StreamDagOpDef> = {
     inputs: ["trace"],
     outputKind: "trace",
     params: [
-      { name: "start_idx", label: "start_idx", kind: "integer" },
+      { name: "start_idx", label: "start_idx", kind: "integer", optional: true },
       {
         name: "stop_idx",
         label: "stop_idx",
@@ -171,6 +171,8 @@ export const STREAM_DAG_OPS: Record<StreamDagOpId, StreamDagOpDef> = {
         optional: true,
         placeholder: "optional",
       },
+      { name: "start_s", label: "start_s", kind: "number", optional: true },
+      { name: "stop_s", label: "stop_s", kind: "number", optional: true },
     ],
   },
   "trace.window_mean": {
@@ -178,8 +180,10 @@ export const STREAM_DAG_OPS: Record<StreamDagOpId, StreamDagOpDef> = {
     inputs: ["trace"],
     outputKind: "scalar",
     params: [
-      { name: "start_idx", label: "start_idx", kind: "integer" },
-      { name: "stop_idx", label: "stop_idx", kind: "integer" },
+      { name: "start_idx", label: "start_idx", kind: "integer", optional: true },
+      { name: "stop_idx", label: "stop_idx", kind: "integer", optional: true },
+      { name: "start_s", label: "start_s", kind: "number", optional: true },
+      { name: "stop_s", label: "stop_s", kind: "number", optional: true },
     ],
   },
   "trace.subtract_background": {
@@ -187,15 +191,19 @@ export const STREAM_DAG_OPS: Record<StreamDagOpId, StreamDagOpDef> = {
     inputs: ["trace"],
     outputKind: "trace",
     params: [
-      { name: "bg_start_idx", label: "bg_start_idx", kind: "integer" },
-      { name: "bg_stop_idx", label: "bg_stop_idx", kind: "integer" },
+      { name: "bg_start_idx", label: "bg_start_idx", kind: "integer", optional: true },
+      { name: "bg_stop_idx", label: "bg_stop_idx", kind: "integer", optional: true },
+      { name: "bg_start_s", label: "bg_start_s", kind: "number", optional: true },
+      { name: "bg_stop_s", label: "bg_stop_s", kind: "number", optional: true },
     ],
   },
   "trace.integrate": {
     label: "trace.integrate",
     inputs: ["trace"],
     outputKind: "scalar",
-    params: [],
+    params: [
+      { name: "sample_period_s", label: "sample_period_s", kind: "number", optional: true },
+    ],
   },
   "trace.scale": {
     label: "trace.scale",
@@ -641,6 +649,14 @@ export function normalizeDagNode(raw: unknown): StreamDagNodeConfig | null {
   for (const field of spec.params) {
     if (Object.prototype.hasOwnProperty.call(paramsSrc, field.name)) {
       params[field.name] = paramsSrc[field.name];
+    }
+  }
+  if (spec.params.some((field) => /^(bg_)?(start|stop)_s$/.test(field.name) && field.name in paramsSrc)) {
+    // A window is in seconds or in samples: leave out the default sample numbers.
+    for (const name of ["start_idx", "stop_idx", "bg_start_idx", "bg_stop_idx"]) {
+      if (!(name in paramsSrc)) {
+        delete params[name];
+      }
     }
   }
   if (legacyMode && String(params.channel_mode ?? "").trim().length <= 0) {
