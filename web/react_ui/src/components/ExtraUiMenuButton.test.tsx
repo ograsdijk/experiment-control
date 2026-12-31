@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { ExtraUiMenuButton } from "./ExtraUiMenuButton";
+import { ExtraUiMenuButton, shareTheme } from "./ExtraUiMenuButton";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -50,5 +50,17 @@ describe("ExtraUiMenuButton", () => {
     expect(document.querySelector("iframe")?.getAttribute("src")).toBe("/instance-ui/x/?menu=1");
     act(() => button.click());
     expect(document.querySelector("iframe")).toBeNull();
+  });
+
+  it("hands the page this UI's colors and scheme", () => {
+    const page = document.implementation.createHTMLDocument();
+    document.body.style.setProperty("--mantine-color-teal-light", "rgb(1, 2, 3)");
+    host.style.backgroundColor = "rgb(4, 5, 6)";
+    document.documentElement.dataset.mantineColorScheme = "light";
+    shareTheme(page, host);
+    const { style } = page.documentElement;
+    expect(style.getPropertyValue("--mantine-color-teal-light")).toBe("rgb(1, 2, 3)");
+    expect(style.getPropertyValue("--mantine-color-body")).toBe("rgb(4, 5, 6)");
+    expect(style.colorScheme).toBe("light");
   });
 });
