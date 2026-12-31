@@ -38,6 +38,7 @@ from experiment_control.processes.hdf_writer import (  # noqa: E402
 from experiment_control.processes.hdf_writer_dtypes import (  # noqa: E402
     DEFAULT_STR_LEN,
     str_length_for,
+    stream_chunk_frames,
 )
 from experiment_control.shm.shm_ring import ShmRingWriter  # noqa: E402
 
@@ -3627,6 +3628,37 @@ class HdfWriterCompressionTests(unittest.TestCase):
                     session=1,
                 )
                 self.assertEqual(datasets["data"].compression, "lzf")
+
+    def test_stream_chunk_follows_frame_size(self) -> None:
+        cases = [
+            ("float64", (), 64),  # small frames: the maximum
+            ("int16", (6, 4096), 20),
+            ("int16", (6, 40_960), 2),
+            ("int16", (6, 204_800), 1),  # one frame is over the target
+            ("float64", (0,), 64),
+        ]
+        for dtype, shape, frames in cases:
+            with self.subTest(shape=shape):
+                self.assertEqual(stream_chunk_frames(np.dtype(dtype), shape), frames)
+
+    def test_stream_dataset_chunks_only_data_by_frame_size(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            writer = self._make_writer(td)
+            with h5py.File(Path(td) / "stream_chunks.h5", "w") as h5:
+                meta = writer._build_measurement_metadata(  # noqa: SLF001
+                    profile_id=None, values=None, require_profile=False
+                )
+                writer._configure_active_file(  # noqa: SLF001
+                    h5,
+                    write_every_s=1.0,
+                    load_manager_state=False,
+                    measurement_meta=meta,
+                )
+                datasets = writer._ensure_stream_dataset(  # noqa: SLF001
+                    "pxie", "waveforms", "int16", (6, 204_800), session=1
+                )
+                self.assertEqual(datasets["data"].chunks, (1, 6, 204_800))
+                self.assertEqual(datasets["seq"].chunks, (64,))
 
 
 class HdfWriterFixedLengthStringTests(unittest.TestCase):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+from math import prod
 from typing import Any
 
 import numpy as np
@@ -23,6 +24,12 @@ DTYPE_MAP: dict[str, np.dtype[Any]] = {
 DEFAULT_NUMERIC_COMPRESSION = "lzf"
 DEFAULT_NUMERIC_SHUFFLE = True
 DEFAULT_TELEMETRY_CHUNK_ROWS = 64
+# Stream chunks: as many whole frames as fit in the target, within these limits.
+# The target stays below HDF5's default 1 MiB chunk cache. A larger chunk is not
+# cached, so reading it frame by frame decompresses it once per frame, and a write
+# that only partly fills it rewrites all of it.
+STREAM_CHUNK_TARGET_BYTES = 1_000_000
+STREAM_CHUNK_MAX_FRAMES = 64
 
 # Fixed byte length for a bare ``str`` telemetry dtype (per-signal override via
 # ``str:N``). Fixed-length strings keep the compound dataset filterable, so the
@@ -129,4 +136,12 @@ def _measurement_note_dtype() -> np.dtype[Any]:
             ("message", str_dt),
             ("payload_json", str_dt),
         ]
+    )
+
+
+def stream_chunk_frames(dtype: np.dtype[Any], shape: tuple[int, ...]) -> int:
+    """Frames per HDF5 chunk for a stream whose frames have this dtype and shape."""
+    frame_nbytes = max(1, int(dtype.itemsize) * prod(int(n) for n in shape))
+    return max(
+        1, min(STREAM_CHUNK_MAX_FRAMES, STREAM_CHUNK_TARGET_BYTES // frame_nbytes)
     )
