@@ -70,6 +70,7 @@ from .hdf_writer_dtypes import (
     _sequencer_event_dtype,
     _sequencer_yaml_dtype,
     str_length_for,
+    stream_chunk_frames,
 )
 from .hdf_writer_topics import build_hdf_topic_handlers
 from .process_base import ManagedProcessBase
@@ -6653,7 +6654,7 @@ class HdfWriter(ManagedProcessBase):
 
         dtype_obj = np.dtype(dtype)
         chunk_n = 64
-        data_chunks = (chunk_n,) + tuple(shape)
+        data_chunks = (stream_chunk_frames(dtype_obj, shape),) + tuple(shape)
         data_ds = session_group.create_dataset(
             "data",
             shape=(0,) + tuple(shape),
