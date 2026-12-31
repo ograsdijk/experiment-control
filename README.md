@@ -191,7 +191,10 @@ FastAPI serves UI only when `EXPERIMENT_CONTROL_SERVE_UI=1`.
   profile file served from `/api/ui/default_profile`.
 - Extra instance UIs: set `EXPERIMENT_CONTROL_EXTRA_UI_JSON` to a JSON list of
   `{ "slug": "...", "label": "...", "dist": "..." }` entries. Each `dist`
-  must contain `index.html` and is served at `/instance-ui/{slug}/`.
+  must contain `index.html` and is served at `/instance-ui/{slug}/`. With
+  `"menu": true` the default UI also gives it a header button that opens
+  `/instance-ui/{slug}/?menu=1` in a small panel (380 px wide, as tall as the
+  page's body), for a page with a compact view.
 
 Examples:
 

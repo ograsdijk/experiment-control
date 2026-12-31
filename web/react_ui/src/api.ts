@@ -1343,6 +1343,8 @@ export type ExtraUiInfo = {
   slug: string;
   label: string;
   href: string;
+  /** Also opens from its own header button, in a panel under it. */
+  menu: boolean;
 };
 
 export async function fetchDefaultUiProfile(): Promise<DefaultProfileFetchResult> {
@@ -1379,7 +1381,9 @@ export async function fetchExtraUis(): Promise<ExtraUiInfo[]> {
       const slug = typeof item.slug === "string" ? item.slug.trim() : "";
       const label = typeof item.label === "string" ? item.label.trim() : "";
       const href = typeof item.href === "string" ? item.href.trim() : "";
-      return slug && href ? { slug, label: label || slug, href } : null;
+      return slug && href
+        ? { slug, label: label || slug, href, menu: item.menu === true }
+        : null;
     })
     .filter((item): item is ExtraUiInfo => item !== null);
 }

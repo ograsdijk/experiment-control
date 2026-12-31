@@ -30,6 +30,7 @@ import {
   IconTerminal2,
 } from "@tabler/icons-react";
 import type { ExtraUiInfo } from "../api";
+import { ExtraUiMenuButton } from "./ExtraUiMenuButton";
 import { useMemo, useState, type ReactNode } from "react";
 import { useHeaderCompact } from "../features/layout/useHeaderCompact";
 import { useSequencerHeader } from "../features/sequencer/SequencerContext";
@@ -460,6 +461,7 @@ export function DashboardHeaderBar({
       interlockButtonSummary.label,
       showDaqUi && daqWorkspaceCount,
       telemetryBadgeLabel,
+      extraUis.filter((item) => item.menu).map((item) => item.label).join(),
     ].join("|")
   );
 
@@ -797,6 +799,11 @@ export function DashboardHeaderBar({
               }}
             />
           ) : null}
+          {extraUis
+            .filter((item) => item.menu)
+            .map((item) => (
+              <ExtraUiMenuButton key={item.slug} item={item} />
+            ))}
           <Tooltip label={`Command history (${commandHistoryCount})`} withArrow>
             <ActionIcon
               size={30}
