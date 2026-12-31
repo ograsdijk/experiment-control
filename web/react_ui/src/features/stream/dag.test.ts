@@ -20,6 +20,23 @@ describe("normalizeDagNode", () => {
   });
 });
 
+describe("windows in seconds", () => {
+  it.each([
+    ["trace.crop", { start_s: 0.001 }],
+    ["trace.window_mean", { start_s: 0.03, stop_s: 0.04 }],
+    ["trace.subtract_background", { bg_start_s: 0.002, bg_stop_s: 0.008 }],
+    ["trace.integrate", { sample_period_s: 0.00001 }],
+  ])("%s keeps them and adds no sample numbers", (op, params) => {
+    const node = normalizeDagNode({ node_id: "n", op, inputs: { trace: "t" }, params });
+    expect(node?.params).toEqual(params);
+  });
+
+  it("still defaults a window in samples", () => {
+    const node = normalizeDagNode({ node_id: "n", op: "trace.crop", inputs: { trace: "t" } });
+    expect(node?.params).toEqual({ start_idx: 0 });
+  });
+});
+
 describe("isResettableHistogramAggregateOp", () => {
   it("includes regular and ratio histogram aggregators", () => {
     expect(isResettableHistogramAggregateOp("aggregate.bin_stats")).toBe(true);
