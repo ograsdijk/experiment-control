@@ -18,6 +18,8 @@ export default defineConfig({
   test: {
     // Speeds up Floating UI under jsdom; see the file.
     setupFiles: ["./src/test_setup.ts"],
+    // Node 25+ has its own localStorage global, which would hide jsdom's.
+    poolOptions: { forks: { execArgv: ["--no-experimental-webstorage"] } },
   },
   build: {
     rollupOptions: {
