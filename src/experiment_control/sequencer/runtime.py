@@ -66,12 +66,12 @@ _MIN_WAIT_EVERY_S = 0.005
 # source is also checked at a reasonable cadence instead of the full 50ms
 # ceiling.
 _ADAPTIVE_OBSERVE_POLL_S = 0.02
-_PARALLEL_POLL_S = 0.005
 
-# A pending `set_context` is acknowledged on pool threads, which don't wake
-# the outer loop's poll. Without this bound every shot of a scan waited for an
-# unrelated message or the full 50ms ceiling. On Windows the poll timeout is
+# Pending `parallel` and `set_context` steps finish on worker threads, which
+# wake the outer loop's poll themselves (`PollWakeup` in sequencer.py). These
+# rechecks are the fallback for a lost wake-up. On Windows the poll timeout is
 # rounded up to the ~15.6ms system timer, so the real recheck is ~15ms there.
+_PARALLEL_POLL_S = 0.005
 _SET_CONTEXT_POLL_S = 0.005
 
 

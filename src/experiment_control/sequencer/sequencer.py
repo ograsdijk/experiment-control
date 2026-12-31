@@ -31,6 +31,7 @@ from ..utils.logging_levels import normalize_log_severity as normalize_log_level
 from ..utils.rpc_dispatch import RpcDispatchRegistry
 from ..utils.yaml_helpers import load_yaml_text
 from ..utils.zmq_helpers import safe_json_loads
+from ..utils.zmq_wakeup import PollWakeup
 from .ast import (
     AdaptiveStep,
     AssignStep,
@@ -482,6 +483,9 @@ class SequencerProcess(ManagedProcessBase):
         self._manager_rpc = manager_rpc
         self._manager_pub = manager_pub
         self._rpc_timeout_ms = int(rpc_timeout_ms)
+        # Rung when a set_context or parallel call finishes, so run() goes on
+        # at once instead of at its next recheck.
+        self._wakeup = PollWakeup(self._ctx)
         # The dispatch pool below (F8) fans out per-stream set_context RPCs
         # onto worker threads that call `_call_device`/`_call_process`
         # concurrently with each other AND with the main loop thread (which
@@ -523,6 +527,7 @@ class SequencerProcess(ManagedProcessBase):
             extra=[
                 (self._log_sub, zmq.POLLIN),
                 (self._analysis_sub, zmq.POLLIN),
+                (self._wakeup.socket, zmq.POLLIN),
             ]
         )
 
@@ -597,6 +602,8 @@ class SequencerProcess(ManagedProcessBase):
             self._context_executor.shutdown(wait=False, cancel_futures=True)
         except Exception:
             pass
+        # Calls still running may ring after this; that does nothing.
+        self._wakeup.close()
         super().close()
 
     def _resolve_use_sequence_spec(self, sequence_id: str):
@@ -2865,12 +2872,10 @@ class SequencerProcess(ManagedProcessBase):
         )
 
     def _begin_parallel(self, plans: list[ParallelBranchPlan]) -> _ParallelDispatch:
-        return _ParallelDispatch(
-            futures=[
-                (plan, self._parallel_workers.submit(plan))
-                for plan in plans
-            ]
-        )
+        futures = [(plan, self._parallel_workers.submit(plan)) for plan in plans]
+        for _plan, future in futures:
+            future.add_done_callback(self._wakeup.ring)
+        return _ParallelDispatch(futures=futures)
 
     @staticmethod
     def _poll_parallel(
@@ -3048,8 +3053,10 @@ class SequencerProcess(ManagedProcessBase):
                 handle.future = self._context_executor.submit(
                     self._set_stream_context, device_id, stream, context_id, fields
                 )
+                handle.future.add_done_callback(self._wakeup.ring)
 
         expect_handle.future = self._context_executor.submit(_expect_then_dispatch_context_sets)
+        expect_handle.future.add_done_callback(self._wakeup.ring)
         return _SetContextDispatch(calls=[expect_handle, *context_handles], deadline=deadline)
 
     @staticmethod
@@ -4071,6 +4078,9 @@ class SequencerProcess(ManagedProcessBase):
         try:
             while True:
                 events = self._poll_and_drain(poll_timeout_ms)
+                # Before tick() looks at the results: a call that finishes
+                # after this rings again.
+                self._wakeup.drain()
                 self._drain_external_fault_logs(events)
                 self._drain_analysis_outputs(events)
                 self._flush_pending_logs(max_items=8)
