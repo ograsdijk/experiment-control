@@ -56,6 +56,8 @@ class Ruleset:
     interceptor_id: str
     defaults_max_age_s: float
     rules: list[Rule]
+    # Commands that still run when this interlock is dead or does not answer.
+    allow_when_unavailable: tuple[Json, ...] = ()
 
 
 @dataclass
@@ -183,6 +185,26 @@ def _parse_interlock_rules(
     return rules
 
 
+def _parse_allow_when_unavailable(obj: dict[str, Any]) -> tuple[Json, ...]:
+    """Commands that only make things safer, e.g. an output switched off.
+
+    ``params`` is required (``{}`` matches any), so that forgetting it cannot
+    let the dangerous form of the same action through.
+    """
+    field = "allow_when_unavailable"
+    if obj.get(field) is None:
+        return ()
+    out: list[Json] = []
+    for i, item in enumerate(require_list_of_dicts(obj.get(field), path=[field])):
+        device_id = require_str(item.get("device_id"), path=[field, i, "device_id"])
+        action = require_str(item.get("action"), path=[field, i, "action"])
+        if "*" in (device_id, action):
+            raise ConfigError(path=f"{field}[{i}]", message="wildcards are not allowed")
+        params = require_dict(item.get("params"), path=[field, i, "params"])
+        out.append({"device_id": device_id, "action": action, "params": params})
+    return tuple(out)
+
+
 def _parse_ruleset(raw: Any, *, source: str) -> Ruleset:
     obj = require_dict(raw, path=[])
     parse_version(obj, allow_type=False)
@@ -195,10 +217,15 @@ def _parse_ruleset(raw: Any, *, source: str) -> Ruleset:
         default_max_age_s=defaults_max_age,
         source=source,
     )
+    try:
+        allow_when_unavailable = _parse_allow_when_unavailable(obj)
+    except ConfigError as e:
+        raise ValueError(f"{source}: {e}") from None
     return Ruleset(
         interceptor_id=interceptor_id,
         defaults_max_age_s=defaults_max_age,
         rules=rules,
+        allow_when_unavailable=allow_when_unavailable,
     )
 
 
@@ -754,6 +781,11 @@ class InterlockProcess(ManagedProcessBase):
 
     def _routes_for_enabled_rules(self) -> list[Json]:
         routes: list[Json] = []
+        safe_commands = [
+            command
+            for entry in self._iter_ruleset_entries(enabled_only=True)
+            for command in entry.ruleset.allow_when_unavailable
+        ]
         seen: set[tuple[str, str]] = set()
         for entry in self._iter_ruleset_entries(enabled_only=True):
             interceptor_id = entry.ruleset.interceptor_id
@@ -764,7 +796,15 @@ class InterlockProcess(ManagedProcessBase):
                 if key in seen:
                     continue
                 seen.add(key)
-                routes.append({"device_id": rule.device_id, "action": rule.action})
+                route: Json = {"device_id": rule.device_id, "action": rule.action}
+                allowed = [
+                    command
+                    for command in safe_commands
+                    if _rule_matches(rule, command["device_id"], command["action"])
+                ]
+                if allowed:
+                    route["allow_when_unavailable"] = allowed
+                routes.append(route)
         return routes
 
     def _rule_status_payload(self, interceptor_id: str, rule: Rule) -> Json:

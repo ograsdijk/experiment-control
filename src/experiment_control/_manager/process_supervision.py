@@ -1,20 +1,25 @@
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import ctypes
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ..schemas.run_meta import run_meta_calls_to_json
 from ..schemas.stream import stream_calls_to_json
 from ..schemas.telemetry import telemetry_calls_to_json
 from ..utils.exit_codes import derive_signal_name, describe_exit_code, exit_code_hex
 from ..utils.manager_network import derive_local_connect_endpoint
+from ..utils.process_state import PROCESS_STATE_FILE_ENV
 
 Json = dict[str, Any]
 
@@ -698,6 +703,23 @@ def expand_process_argv(manager: Any, argv: list[str], handle: Any) -> list[str]
     return out
 
 
+def process_state_file(manager: Any, process_id: str) -> str | None:
+    """File where a process keeps state across its own restarts.
+
+    It lives in a directory that belongs to this manager run, so a restarted
+    process finds its state and a restarted stack starts clean.
+    """
+    directory = getattr(manager, "_process_state_dir", None)
+    if directory is None:
+        try:
+            directory = tempfile.mkdtemp(prefix="experiment_control_state_")
+        except OSError:
+            return None
+        manager._process_state_dir = directory
+        atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    return os.path.join(directory, f"{quote(process_id, safe='')}.json")
+
+
 def start_process_handle(
     manager: Any,
     handle: Any,
@@ -735,6 +757,9 @@ def start_process_handle(
         env.update(handle.spec.env)
     env.setdefault("PYTHONUNBUFFERED", "1")
     env["EXPERIMENT_CONTROL_INSTANCE_ID"] = manager._instance_id
+    state_file = process_state_file(manager, handle.spec.process_id)
+    if state_file is not None:
+        env[PROCESS_STATE_FILE_ENV] = state_file
 
     try:
         handle.popen = subprocess.Popen(
@@ -803,6 +828,7 @@ def start_process_handle(
     handle.heartbeat_stale_strikes = 0
     handle.last_stale_detected_mono = None
     handle.terminated_by_manager = False
+    handle.heartbeat_kill_pending = False
     handle.termination_reason = None
     handle.termination_method = None
     handle.termination_error = None
@@ -825,11 +851,16 @@ def start_process_handle(
 
 
 def stop_process_handle(manager: Any, handle: Any) -> None:
+    handle.heartbeat_kill_pending = False
+    handle.next_restart_t_mono = None  # a stop also cancels a scheduled restart
     if handle.popen is None:
         handle.state = _enum_member(handle.state, "STOPPED")
         return
     if handle.popen.poll() is not None:
         rc = handle.popen.poll()
+        # It died before the operator's stop: remember the stop, or the next
+        # supervision tick would restart it.
+        handle.stop_requested_t_mono = time.monotonic()
         handle.last_exit_code = rc
         # Capture the pid BEFORE clearing popen so the FAILED branch
         # below can populate handle.last_failure_pid. Mirrors the same
@@ -903,10 +934,12 @@ def maybe_schedule_restart(manager: Any, handle: Any, now_mono: float) -> None:
     if policy == "NEVER":
         return
     if policy == "ON_FAILURE":
-        if handle.last_exit_code is None:
-            return
-        if int(handle.last_exit_code) == 0:
-            return
+        # A hung process was killed by the manager; its exit code says nothing.
+        if not getattr(handle, "heartbeat_kill_pending", False):
+            if handle.last_exit_code is None:
+                return
+            if int(handle.last_exit_code) == 0:
+                return
 
     delay = max(float(handle.spec.restart_backoff_s), 0.0)
     handle.next_restart_t_mono = now_mono + delay
@@ -1921,7 +1954,7 @@ def update_managed_process_exit_state(manager: Any, handle: Any, rc: int) -> boo
         handle.state = _enum_member(handle.state, "EXITED")
         manager._publish_process_event("manager.process.exited", handle)
         return False
-    if rc_int == 0:
+    if rc_int == 0 and not getattr(handle, "heartbeat_kill_pending", False):
         handle.state = _enum_member(handle.state, "STOPPED")
         manager._publish_process_event("manager.process.exited", handle)
         return False
@@ -2199,6 +2232,7 @@ def enforce_managed_process_heartbeat_timeout(
         )
     handle.terminated_by_manager = False
     handle.termination_reason = "heartbeat_stale"
+    handle.heartbeat_kill_pending = True
     handle.termination_method = None
     handle.termination_error = None
     if handle.popen is not None and handle.popen.poll() is None:
@@ -2256,9 +2290,32 @@ def enforce_managed_process_stop_timeout(
         manager._publish_process_event("manager.process.failed", handle)
 
 
+def _force_kill_hung_process(handle: Any, now_mono: float) -> None:
+    """Kill a hung process that ignored terminate(), so a restart can follow.
+
+    enforce_managed_process_stop_timeout only covers STOPPING handles.
+    """
+    if handle.popen is None or handle.popen.poll() is not None:
+        return
+    requested = handle.stop_requested_t_mono
+    if requested is not None and now_mono - requested <= handle.spec.shutdown_timeout_s:
+        return
+    attempts = int(getattr(handle, "kill_attempts", 0))
+    if attempts >= _MAX_KILL_ATTEMPTS:
+        return
+    handle.kill_attempts = attempts + 1
+    try:
+        handle.popen.kill()
+    except Exception as exc:
+        handle.last_error = str(exc)
+
+
 def maybe_restart_managed_process(manager: Any, handle: Any, now_mono: float) -> None:
     if str(handle.state) in {"FAILED", "EXITED"}:
-        if handle.stop_requested_t_mono is None:
+        hung = getattr(handle, "heartbeat_kill_pending", False)
+        if hung:
+            _force_kill_hung_process(handle, now_mono)
+        if hung or handle.stop_requested_t_mono is None:
             manager._maybe_schedule_restart(handle, now_mono)
     if handle.next_restart_t_mono is not None and now_mono >= handle.next_restart_t_mono:
         # Do NOT respawn while the previous process is still alive. Default

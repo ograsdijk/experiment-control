@@ -239,6 +239,35 @@ The manager blocks commands when:
 - it returns malformed data (`INTERCEPTOR_BAD_RESPONSE`)
 - it explicitly rejects (`INTERCEPTOR_REJECTED`)
 
+### Commands that pass without a check
+
+A dead interlock also blocks the commands that make things safe, for example an output
+switched off by the watchdog. List those at the top level of the rules file:
+
+```yaml
+allow_when_unavailable:
+  - {device_id: hv, action: set_output, params: {enabled: false}}
+```
+
+They run when the interlock is not running, does not answer in time or returns an invalid
+answer. A running interlock still checks them: a rule can reject them as before.
+`params` is required. Each listed parameter must be sent with exactly that value (`0` and
+`"false"` do not count as `false`); `{}` matches any parameters. Wildcards are not allowed.
+The manager still publishes `manager.command_interceptor.error`, with
+`allowed_without_check: true`.
+
+### Names in `match`
+
+`device_id` and `action` are compared exactly; only `"*"` alone matches everything. A
+partial pattern such as `set_*` matches nothing, and `validate_instance_config` reports it
+as an error.
+
+### Mirrored devices
+
+A command to a device mirrored from another instance goes to its owner and skips the local
+interlock. `validate_instance_config` reports such rules as errors: put them in the instance
+that owns the device.
+
 ## Runtime notes
 
 - The interlock never performs synchronous reads from the manager during checks.

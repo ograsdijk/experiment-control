@@ -60,6 +60,61 @@ def validate_instance_config(instance_root: Path) -> list[ValidationDiagnostic]:
             )
         )
 
+    diagnostics.extend(_validate_interlock_matches(root))
+    return diagnostics
+
+
+def _mirrored_device_ids(root: Path) -> set[str]:
+    """Local ids of the devices stack.yaml mirrors from other instances."""
+    path = root / "stack.yaml"
+    if not path.exists():
+        return set()
+    try:
+        federation = load_yaml_file(path).get("federation") or {}
+        if not federation.get("enabled", True):
+            return set()
+        return {
+            str(item["local_id"])
+            for peer in federation.get("peers") or []
+            for item in peer.get("mirror_devices") or []
+        }
+    except Exception:
+        return set()  # a malformed federation block is reported when it is parsed
+
+
+def _interlock_match_problem(match: Json, mirrored: set[str]) -> tuple[str, str] | None:
+    """(field, why) for a match that no command reaches: such a rule looks like
+    protection and does nothing."""
+    for field in ("device_id", "action"):
+        text = str(match.get(field, ""))
+        if text != "*" and any(char in text for char in "*?["):
+            return field, (
+                f"{text!r} never matches: a rule names one {field} exactly, or \"*\" for all"
+            )
+    if match.get("device_id") in mirrored:
+        return "device_id", (
+            f"{match['device_id']!r} is mirrored from another instance: its commands go straight "
+            "to the owner and skip this rule; put it in the instance that owns the device"
+        )
+    return None
+
+
+def _validate_interlock_matches(root: Path) -> list[ValidationDiagnostic]:
+    mirrored = _mirrored_device_ids(root)
+    diagnostics: list[ValidationDiagnostic] = []
+    for path in sorted((root / "rules").glob("*.y*ml")):
+        try:
+            raw = load_yaml_file(path)
+        except Exception:
+            continue  # reported by the process that loads it
+        if not isinstance(raw, dict) or "interceptor_id" not in raw:
+            continue
+        for idx, rule in enumerate(raw.get("rules") or []):
+            match = rule.get("match") if isinstance(rule, dict) else None
+            problem = _interlock_match_problem(match, mirrored) if isinstance(match, dict) else None
+            if problem is not None:
+                field, why = problem
+                diagnostics.append(_diag(path, f"rules[{idx}].match.{field}", why))
     return diagnostics
 
 
@@ -80,8 +135,25 @@ def _load_yaml(path: Path, diagnostics: list[ValidationDiagnostic]) -> Any:
         return None
 
 
-def _validate_device(path: Path, *, root: Path, raw: Json) -> list[ValidationDiagnostic]:
+def _validate_unique_signals(path: Path, raw: Json) -> list[ValidationDiagnostic]:
+    """One repeated signal makes the manager's schema list fail for every device."""
+    seen: set[str] = set()
     diagnostics: list[ValidationDiagnostic] = []
+    calls = raw.get("telemetry_calls")
+    for idx, call in enumerate(calls if isinstance(calls, list) else []):
+        outputs = call.get("outputs") if isinstance(call, dict) else None
+        for out in outputs if isinstance(outputs, list) else []:
+            signal = str(out.get("signal")) if isinstance(out, dict) else ""
+            if signal and signal in seen:
+                diagnostics.append(
+                    _diag(path, f"telemetry_calls[{idx}]", f"duplicate telemetry signal {signal!r}")
+                )
+            seen.add(signal)
+    return diagnostics
+
+
+def _validate_device(path: Path, *, root: Path, raw: Json) -> list[ValidationDiagnostic]:
+    diagnostics = _validate_unique_signals(path, raw)
     try:
         device_spec_from_yaml(path)
     except Exception as exc:

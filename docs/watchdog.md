@@ -341,6 +341,14 @@ in the manager's persisted logs.
 
 See `protocol.md` for payload fields.
 
+## State across a restart
+
+A restarted watchdog process keeps which rulesets are enabled, which rules are armed and
+which are latched, and publishes `manager.watchdog.state_restored`. A changed `enabled:`
+default in the rules file wins over the kept state. Cooldowns, `stable_for_s` timers and
+sample confirmations start again. The state belongs to one manager run: restarting the
+stack starts from the rules files.
+
 ## CLI
 
 Example:

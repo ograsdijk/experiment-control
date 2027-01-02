@@ -4,8 +4,14 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..utils.command_interceptors import parse_allow_when_unavailable
+
 Json = dict[str, Any]
 RouteKey = tuple[str, str]
+
+
+def _allow_field(commands: tuple[Json, ...]) -> Json:
+    return {"allow_when_unavailable": commands} if commands else {}
 
 
 @dataclass
@@ -23,6 +29,7 @@ class InterceptorRouteState:
                 "device_id": route.device_id,
                 "action": route.action,
                 "order": route.order,
+                **_allow_field(getattr(route, "allow_when_unavailable", ())),
             }
             for route in sorted(self.routes, key=lambda route: route.order)
         ]
@@ -66,11 +73,13 @@ class InterceptorRouteState:
                 continue
             seen.add(key)
             self.next_order += 1
+            allow_field = _allow_field(parse_allow_when_unavailable(route))
             entry = route_cls(
                 process_id=process_id,
                 device_id=device_id,
                 action=action,
                 order=self.next_order,
+                **allow_field,
             )
             self.routes.append(entry)
             added.append(
@@ -79,6 +88,7 @@ class InterceptorRouteState:
                     "device_id": device_id,
                     "action": action,
                     "order": entry.order,
+                    **allow_field,
                 }
             )
         self.invalidate()
