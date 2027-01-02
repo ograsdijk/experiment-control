@@ -17,7 +17,10 @@ from .manager_client_helper import ManagerClientHelper
 from .process_base import ManagedProcessBase
 from ..capabilities import capabilities_payload, method
 from ..manager_client import ManagerClient
-from ..utils.command_interceptors import apply_command_interceptor_chain
+from ..utils.command_interceptors import (
+    apply_command_interceptor_chain,
+    parse_allow_when_unavailable,
+)
 from ..utils.manager_network import resolve_tcp_endpoint
 from ..utils.zmq_helpers import json_dumps, poll_and_drain, safe_json_loads
 
@@ -126,6 +129,8 @@ class CommandInterceptorRoute:
     device_id: str
     action: str
     order: int
+    # Commands that run although the interceptor is dead or does not answer.
+    allow_when_unavailable: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1770,6 +1775,7 @@ class DeviceRouter(ManagedProcessBase):
                     device_id=device_id,
                     action=action,
                     order=int(route["order"]),
+                    allow_when_unavailable=parse_allow_when_unavailable(route),
                 )
             )
         return out

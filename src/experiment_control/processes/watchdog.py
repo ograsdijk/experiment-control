@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import operator
+import os
+import sys
 import threading
 import time
 import uuid
@@ -35,6 +38,7 @@ from ..utils.config_parsing import (
     require_list_of_dicts,
     require_str,
 )
+from ..utils.process_state import PROCESS_STATE_FILE_ENV
 from ..utils.responses import is_response_ok
 from ..utils.rpc_dispatch import RpcDispatchRegistry
 from ..utils.value_coercion import coerce_bool, coerce_float, coerce_int
@@ -1078,6 +1082,9 @@ def _confirmation_status(rule: WatchdogRule, state: RuleState) -> Json | None:
 
 
 class WatchdogProcess(ManagedProcessBase):
+    _state_file: str | None = None
+    _saved_state: Json | None = None
+
     def __init__(
         self,
         *,
@@ -1122,6 +1129,9 @@ class WatchdogProcess(ManagedProcessBase):
             for rule in ruleset.rules:
                 self._states[(ruleset.watchdog_id, rule.name)] = RuleState()
 
+        self._state_file = os.environ.get(PROCESS_STATE_FILE_ENV) or None
+        restored = self._restore_runtime_state()
+
         self._init_rpc_router()
         self._manager = self._manager_helper.init_client(
             ctx=self._ctx,
@@ -1156,7 +1166,79 @@ class WatchdogProcess(ManagedProcessBase):
         self._advertise_process_rpc()
         self._start_heartbeat_thread(state_provider=lambda: "RUNNING")
         self._publish_rules_loaded()
+        if restored:
+            self._publish_event(
+                "manager.watchdog.state_restored",
+                {"process_id": self._process_id, "rulesets": restored},
+            )
         self._rpc_registry = self._build_rpc_registry()
+
+    # -- state kept across a process restart ----------------------------
+    #
+    # Without this, a restart would re-enable a ruleset that another process
+    # had suspended on purpose, and would forget that a rule was armed.
+
+    def _runtime_state(self) -> Json:
+        rulesets: Json = {}
+        for watchdog_id, entry in self._watchdog_entries.items():
+            states = {r.name: self._states[(watchdog_id, r.name)] for r in entry.ruleset.rules}
+            rulesets[watchdog_id] = {
+                "enabled": entry.enabled,
+                "default_enabled": entry.ruleset.enabled,
+                "armed": [name for name, state in states.items() if state.armed],
+                "latched": [name for name, state in states.items() if state.latched],
+            }
+        return {"version": 1, "rulesets": rulesets}
+
+    def _save_runtime_state(self) -> None:
+        if self._state_file is None:
+            return
+        state = self._runtime_state()
+        if state == self._saved_state:
+            return
+        tmp = f"{self._state_file}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+            os.replace(tmp, self._state_file)
+        except OSError as exc:
+            # Protection goes on; only a restart would lose the state. Not
+            # marked as saved, so the next tick tries again.
+            print(f"[watchdog] could not save state: {exc}", file=sys.stderr, flush=True)
+            return
+        self._saved_state = state
+
+    def _restore_runtime_state(self) -> Json:
+        """Apply the state a previous run of this process saved, if any."""
+        if self._state_file is None:
+            return {}
+        try:
+            with open(self._state_file, encoding="utf-8") as f:
+                saved = json.load(f)
+            rulesets = {k: dict(v) for k, v in saved["rulesets"].items()}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"[watchdog] could not read saved state: {exc}", file=sys.stderr, flush=True)
+            return {}
+        restored: Json = {}
+        for watchdog_id, item in rulesets.items():
+            entry = self._watchdog_entries.get(watchdog_id)
+            if entry is not None:
+                restored[watchdog_id] = self._restore_ruleset(entry, item)
+        return restored
+
+    def _restore_ruleset(self, entry: WatchdogEntry, item: Json) -> Json:
+        # An edited default in the rules file wins over the older runtime state.
+        if item.get("default_enabled") == entry.ruleset.enabled:
+            entry.enabled = bool(item.get("enabled", entry.enabled))
+        armed = set(item.get("armed") or ())
+        latched = set(item.get("latched") or ())
+        for rule in entry.ruleset.rules:
+            state = self._states[(entry.ruleset.watchdog_id, rule.name)]
+            state.armed = rule.arm is not None and rule.name in armed
+            state.latched = rule.latch and rule.name in latched
+        return {"enabled": entry.enabled, "armed": sorted(armed), "latched": sorted(latched)}
 
     def _publish_event(self, topic: str, payload: Json) -> None:
         self._manager_helper.publish_event(self._require_manager(), topic=topic, payload=payload)
@@ -1857,6 +1939,7 @@ class WatchdogProcess(ManagedProcessBase):
                 "error": {"code": "unknown_watchdog"},
             }
         entry.enabled = enable
+        self._save_runtime_state()
         return {
             "request_id": req.get("request_id"),
             "ok": True,
@@ -1872,6 +1955,7 @@ class WatchdogProcess(ManagedProcessBase):
     def _rpc_watchdog_enable_all_disable_all(self, req: Json, *, enable: bool) -> Json:
         for entry in self._watchdog_entries.values():
             entry.enabled = enable
+        self._save_runtime_state()
         return {
             "request_id": req.get("request_id"),
             "ok": True,
@@ -2055,6 +2139,7 @@ class WatchdogProcess(ManagedProcessBase):
                 if now >= next_tick:
                     self._set_phase("evaluate_rules")
                     self._evaluate_rules()
+                    self._save_runtime_state()
                     self._mark_progress("rules evaluated")
                     next_tick = now + self._tick_s
                 else:

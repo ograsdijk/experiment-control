@@ -453,6 +453,10 @@ restart_backoff_s: 0.5
 max_restarts: null
 ```
 
+`restart_policy: ON_FAILURE` restarts a process that exits with an error, and one the manager
+killed because its heartbeat stopped. A process stopped by an operator stays stopped.
+`max_restarts` counts over the whole manager run.
+
 Notes:
 - `process.file` and `process.module` are mutually exclusive.
 - The manager injects `process_id`, `manager_rpc` (router front door), `manager_pub`, and `heartbeat_endpoint` automatically.

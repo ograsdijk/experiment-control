@@ -36,6 +36,37 @@ def build_interceptor_error(
     return err
 
 
+def parse_allow_when_unavailable(route: Json) -> tuple[Json, ...]:
+    """The route's commands that run although its interceptor does not answer."""
+    raw = route.get("allow_when_unavailable") or ()
+    if not isinstance(raw, (list, tuple)):
+        raise TypeError("route.allow_when_unavailable must be a list")
+    for command in raw:
+        if not isinstance(command, dict) or not isinstance(command.get("params"), dict):
+            raise TypeError("route.allow_when_unavailable items need device_id, action, params")
+    return tuple(raw)
+
+
+def _same_value(declared: Any, sent: Any) -> bool:
+    """Equal without mixing booleans and numbers: 0 is not an explicit false."""
+    return isinstance(declared, bool) == isinstance(sent, bool) and declared == sent
+
+
+def _allowed_without_check(route: Any, command: Json) -> bool:
+    params = command.get("params")
+    if not isinstance(params, dict):
+        return False
+    return any(
+        safe.get("device_id") == command.get("device_id")
+        and safe.get("action") == command.get("action")
+        and all(
+            name in params and _same_value(value, params[name])
+            for name, value in safe["params"].items()
+        )
+        for safe in getattr(route, "allow_when_unavailable", ())
+    )
+
+
 def _route_process_id(route: Any) -> str:
     if isinstance(route, dict):
         return str(route.get("process_id") or "").strip()
@@ -314,6 +345,24 @@ def _apply_interceptor_decision(
     return False, current_command, bad_response_err
 
 
+def _interceptor_failed(
+    *,
+    route: Any,
+    err: Json,
+    command: Json,
+    publish_event: Callable[[str, Json], None],
+) -> tuple[bool, Json, Json | None]:
+    """No usable answer: block, unless the command is declared safe without one.
+
+    The error event goes out either way; only the command's fate differs.
+    """
+    allowed = _allowed_without_check(route, command)
+    if allowed:
+        err = {**err, "allowed_without_check": True}
+    _emit_interceptor_error(publish_event=publish_event, err=err, command=command)
+    return allowed, command, None if allowed else err
+
+
 def _apply_interceptor_step(
     *,
     route: Any,
@@ -335,12 +384,9 @@ def _apply_interceptor_step(
         action=action,
     )
     if route_err is not None:
-        _emit_interceptor_error(
-            publish_event=publish_event,
-            err=route_err,
-            command=current_command,
+        return _interceptor_failed(
+            route=route, err=route_err, command=current_command, publish_event=publish_event
         )
-        return False, current_command, route_err
 
     req = _build_interceptor_request(
         current_command=current_command,
@@ -356,12 +402,9 @@ def _apply_interceptor_step(
         action=action,
     )
     if checked_err is not None:
-        _emit_interceptor_error(
-            publish_event=publish_event,
-            err=checked_err,
-            command=current_command,
+        return _interceptor_failed(
+            route=route, err=checked_err, command=current_command, publish_event=publish_event
         )
-        return False, current_command, checked_err
     assert resp is not None
 
     ok, next_cmd, decision_err = _apply_interceptor_decision(

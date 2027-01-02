@@ -308,6 +308,9 @@ class ProcessHandle:
     last_stale_detected_mono: float | None = None
     terminated_by_manager: bool = False
     termination_reason: str | None = None
+    # Killed for a stale heartbeat: a failure to restart from, although the
+    # manager itself requested the stop. Cleared by a start or an operator stop.
+    heartbeat_kill_pending: bool = False
     termination_method: str | None = None
     termination_error: str | None = None
     recent_manager_loop_stall: bool = False
@@ -334,3 +337,5 @@ class CommandInterceptorRoute:
     device_id: str
     action: str
     order: int
+    # Commands that run although the interceptor is dead or does not answer.
+    allow_when_unavailable: tuple[dict[str, Any], ...] = ()
